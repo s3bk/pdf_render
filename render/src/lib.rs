@@ -206,10 +206,15 @@ pub fn render_pattern(backend: &mut impl Backend, pattern: &Pattern, resolve: &i
                 }
             };
             let mut renderstate = RenderState::new(backend, resolve, &*resources, Transform2F::default());
+            // A pattern cell is its own content stream with its own op
+            // numbering: ink drawn here is not at the page's op `i`, so it
+            // must not claim to be.
+            renderstate.push_unknown_source();
             for (i, op) in ops.iter().enumerate() {
                 debug!("op {}: {:?}", i, op);
                 renderstate.draw_op(op, i)?;
             }
+            renderstate.pop_unknown_source();
         }
         Pattern::Dict(_) => {}
     }

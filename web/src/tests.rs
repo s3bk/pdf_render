@@ -50,7 +50,7 @@ impl Net {
                 Ready::Failed => {
                     return Err(doc.error().unwrap_or("failed without a reason").into())
                 }
-                Ready::Page | Ready::Opened(_) | Ready::Outline => return Ok(()),
+                Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure => return Ok(()),
             }
         }
         Err("did not converge in 8 round trips".into())
@@ -242,7 +242,7 @@ fn asking_again_without_fetching_does_not_loop() {
                 }
                 // Supply nothing this time.
             }
-            Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Failed => break,
+            Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Failed => break,
         }
     }
 }
@@ -262,6 +262,7 @@ fn describe(ready: &Ready) -> String {
         Ready::Page => "page".into(),
         Ready::Opened(n) => format!("opened, {n} page(s)"),
         Ready::Outline => "outline".into(),
+        Ready::Structure => "structure".into(),
         Ready::Failed => "failed".into(),
     }
 }
@@ -419,4 +420,57 @@ fn the_outline_of_a_ranged_read_is_the_outline_of_the_whole_file() {
         (doc.take_outline().expect("an outline"), net)
     };
     assert_eq!(got, expected, "the outline depends on how the bytes arrived");
+}
+
+// --- provenance -----------------------------------------------------------
+
+/// Every element the SVG backend writes says which object and which operator
+/// drew it (`data-src`, `data-op`), and a glyph also says which font
+/// (`data-res`). Without that a click on the page has nothing to point at.
+#[test]
+fn a_page_names_the_object_and_the_op_that_drew_it() {
+    let svg = whole_file(&logo(), 0);
+    assert!(svg.contains("data-src=\""), "no data-src in the page");
+    assert!(svg.contains("data-op=\""), "no data-op in the page");
+    let sources: std::collections::BTreeSet<&str> = svg
+        .split("data-src=\"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .collect();
+    assert!(!sources.is_empty());
+    for src in &sources {
+        let (id, gen) = src.split_once('.').unwrap_or_else(|| panic!("{src}: not id.gen"));
+        assert!(id.parse::<u64>().is_ok() && gen.parse::<u64>().is_ok(), "{src}");
+    }
+    // Ops are indices into the page's content stream, so they are numbers,
+    // and the page's own stream is what drew most of it.
+    let ops: Vec<&str> = svg
+        .split("data-op=\"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .collect();
+    assert!(!ops.is_empty());
+    for op in &ops {
+        assert!(op.parse::<usize>().is_ok(), "{op}: not an op index");
+    }
+}
+
+/// The structure page: the trailer, one row per page, and the objects behind
+/// them, each with the entries it holds and who reads it.
+#[test]
+fn the_structure_lists_the_pages_and_the_objects_they_read() {
+    let bytes = logo();
+    let mut doc = Doc::new(bytes.len() as u32);
+    doc.supply(0, &bytes);
+    assert_eq!(describe(&doc.prepare(STRUCTURE_ONLY)), "structure");
+    let json = doc.take_structure().expect("structure json");
+    assert!(json.starts_with('{') && json.ends_with('}'), "not an object");
+    assert!(json.contains("\"trailer\":["), "no trailer");
+    assert!(json.contains("\"pages\":[{\"n\":1,"), "no page row");
+    assert!(json.contains("\"objects\":[{\"id\":"), "no objects");
+    // The page object is in there, labelled by its /Type.
+    assert!(json.contains("\"label\":\"Page\""), "no page object");
+    let objects = json.split("{\"id\":\"").skip(1).count();
+    assert!(objects >= 4, "only {objects} object(s)");
+    assert!(json.contains("\"in\":["));
 }

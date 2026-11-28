@@ -8,7 +8,7 @@ use pathfinder_content::{
     outline::Outline,
 };
 
-use pdf::{content::{Op, Point, ViewRect}, object::{ImageXObject, MaybeRef, Ref, Resolve, Resources, XObject}};
+use pdf::{content::{Op, Point, ViewRect}, object::{ImageXObject, MaybeRef, PlainRef, Ref, Resolve, Resources, XObject}};
 use pdf::error::PdfError;
 use font::{Encoder, Glyph};
 use crate::{ImageData, font::FontRc};
@@ -60,6 +60,30 @@ pub trait Backend {
     fn bug_text_no_font(&mut self, data: &[u8]) {}
     fn bug_text_invisible(&mut self, text: &str) {}
     fn bug_postscript(&mut self, data: &[u8]) {}
+
+    /// Where the drawing that follows comes from, for backends that keep
+    /// provenance: the object whose content stream is being executed — the
+    /// page, or a form XObject inside it. (`None` at the top of a page whose
+    /// page object the caller did not name.)
+    ///
+    /// The op index is not passed here: [`Backend::inspect_op`] already tells
+    /// the backend which op of the current stream it is on, and the pair
+    /// (source, op) is what a viewer needs to point at the bytes.
+    fn set_source(&mut self, obj: Option<PlainRef>) {}
+
+    /// Entering a form XObject's content stream; [`Backend::pop_source`]
+    /// returns to the stream that ran `Do`.
+    fn push_source(&mut self, obj: Option<PlainRef>) {
+        self.set_source(obj);
+    }
+    fn pop_source(&mut self) {
+        self.set_source(None);
+    }
+
+    /// The font selected by the last `Tf`. Glyphs are drawn at `Tj`, long
+    /// after the `Tf` that chose the font, so a backend that wants to say
+    /// which font a glyph came from cannot learn it in `get_font`.
+    fn set_current_font(&mut self, font: Option<PlainRef>) {}
 
     fn inspect_op(&mut self, op_nr: usize, op: &Op) {}
 }

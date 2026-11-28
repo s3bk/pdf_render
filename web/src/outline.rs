@@ -50,7 +50,7 @@ const MAX_PAGES: usize = 100_000;
 /// The page refs in order: one entry per leaf of the page tree, `None` where a
 /// node will not parse (the entry stays, so the pages after it keep their
 /// numbers).
-fn page_refs(r: &impl Resolve, tree: &PageTree, out: &mut Vec<Option<PlainRef>>, depth: usize) {
+pub fn page_refs(r: &impl Resolve, tree: &PageTree, out: &mut Vec<Option<PlainRef>>, depth: usize) {
     if depth > 64 || out.len() >= MAX_PAGES {
         return;
     }
@@ -67,6 +67,17 @@ fn page_refs(r: &impl Resolve, tree: &PageTree, out: &mut Vec<Option<PlainRef>>,
             Err(_) => out.push(None),
         }
     }
+}
+
+/// The page tree's leaves in order: one entry per page, `None` where a node
+/// will not parse (the entry stays, so the pages after it keep their numbers).
+///
+/// This is the order `File::get_page` numbers pages in, and the order the
+/// structure view lists them.
+pub fn pages(r: &impl Resolve, catalog: &Catalog) -> Vec<Option<PlainRef>> {
+    let mut pages: Vec<Option<PlainRef>> = Vec::new();
+    page_refs(r, &catalog.pages, &mut pages, 0);
+    pages
 }
 
 /// Build the outline of `catalog` as rows: a heading's depth, the page it

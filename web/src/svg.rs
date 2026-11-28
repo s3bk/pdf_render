@@ -105,7 +105,9 @@ fn image_element(layer: &ImageLayer, prefix: &str) -> Option<String> {
         }
         num(*v, &mut out);
     }
-    out.push_str(")\" xlink:href=\"data:image/png;base64,");
+    out.push_str(")\"");
+    out.push_str(&layer.source);
+    out.push_str(" xlink:href=\"data:image/png;base64,");
     out.push_str(&data);
     out.push_str("\"/>");
     if layer.clip.is_some() {

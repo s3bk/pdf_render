@@ -39,7 +39,7 @@ use crate::{BlendMode, Cache, DrawMode, FillMode, FontRc, TextSpan};
 
 use pdf::error::PdfError;
 use pdf::font::Font as PdfFont;
-use pdf::object::{ImageXObject, MaybeRef, Ref, Resolve, Resources, XObject};
+use pdf::object::{ImageXObject, MaybeRef, PlainRef, Ref, Resolve, Resources, XObject};
 
 /// How far, in glyph units (1/2048 em for most fonts), the first corner of a
 /// rectangular glyph contour is moved so the rasteriser stops treating the
@@ -92,6 +92,9 @@ pub struct ImageLayer {
     /// Clip in force, as path data in page coordinates, `None` for unclipped.
     /// Numbers only; the host applies it with `Path2D` if it wants it.
     pub clip: Option<String>,
+    /// Provenance attributes for the `<image>` element: ` data-src="12.0"
+    /// data-op="3"`, empty when the source is unknown.
+    pub source: String,
 }
 
 /// The result of rendering one page.
@@ -188,6 +191,21 @@ pub struct SvgBackend<'a> {
     scope: String,
     /// Why an image was left out, for a host that wants to say so.
     image_failures: Vec<String>,
+    /// Provenance: the object whose content stream is running — the page, or
+    /// the form XObject entered by `Do` — and the index of the op in that
+    /// stream. `None` before the caller names a source.
+    src: Option<PlainRef>,
+    op: Option<usize>,
+    src_stack: Vec<(Option<PlainRef>, Option<usize>)>,
+    /// The font object of the last `Tf`, for glyph provenance.
+    font: Option<PlainRef>,
+    /// ` data-src="…" data-op="…"`, cached for the source and op in force: a
+    /// page writes thousands of elements and the source changes rarely.
+    src_attr: String,
+    src_key: Option<(Option<PlainRef>, Option<usize>)>,
+    /// ` data-res="…"`, cached for the font in force.
+    font_attr: String,
+    font_key: Option<Option<PlainRef>>,
 }
 
 impl<'a> SvgBackend<'a> {
@@ -218,6 +236,14 @@ impl<'a> SvgBackend<'a> {
             fill_attr: String::new(),
             fill_key: None,
             image_failures: Vec::new(),
+            src: None,
+            op: None,
+            src_stack: Vec::new(),
+            font: None,
+            src_attr: String::new(),
+            src_key: None,
+            font_attr: String::new(),
+            font_key: None,
         }
     }
 
@@ -388,6 +414,36 @@ impl<'a> SvgBackend<'a> {
         }
     }
 
+    /// Rebuild ` data-src="…" data-op="…"` if the source or the op changed.
+    /// The op is the index of the operator in the source's content stream,
+    /// so host and viewer can point at the bytes that made this element.
+    fn refresh_src_attr(&mut self) {
+        let key = (self.src, self.op);
+        if self.src_key == Some(key) {
+            return;
+        }
+        self.src_key = Some(key);
+        self.src_attr.clear();
+        if let Some(r) = self.src {
+            let _ = write!(self.src_attr, " data-src=\"{}.{}\"", r.id, r.gen);
+            if let Some(op) = self.op {
+                let _ = write!(self.src_attr, " data-op=\"{op}\"");
+            }
+        }
+    }
+
+    /// Rebuild ` data-res="…"`: the font object a glyph came from.
+    fn refresh_font_attr(&mut self) {
+        if self.font_key == Some(self.font) {
+            return;
+        }
+        self.font_key = Some(self.font);
+        self.font_attr.clear();
+        if let Some(r) = self.font {
+            let _ = write!(self.font_attr, " data-res=\"{}.{}\"", r.id, r.gen);
+        }
+    }
+
     fn emit_filled(&mut self, outline: &Outline, fill: &FillMode, fill_rule: FillRule, transform: Transform2F, clip: Option<usize>) {
         let mut d = String::new();
         path_data(outline, transform, 0.0, &mut d);
@@ -398,7 +454,8 @@ impl<'a> SvgBackend<'a> {
         self.update_fill(fill, transform);
         let opened = self.open_clips(clip);
         let rule = if fill_rule == FillRule::EvenOdd { "evenodd" } else { "nonzero" };
-        let _ = write!(self.body, "<path d=\"{d}\"{} fill-rule=\"{rule}\"/>", self.fill_attr);
+        self.refresh_src_attr();
+        let _ = write!(self.body, "<path d=\"{d}\"{} fill-rule=\"{rule}\"{} />", self.fill_attr, self.src_attr);
         self.close_clips(opened);
     }
 
@@ -548,6 +605,8 @@ impl<'a> SvgBackend<'a> {
             self.used_symbols.push(id);
         }
         self.update_fill(fill, transform);
+        self.refresh_src_attr();
+        self.refresh_font_attr();
         self.matrix_buf.clear();
         matrix_data(transform, &mut self.matrix_buf);
         let opened = self.open_clips(clip);
@@ -555,8 +614,8 @@ impl<'a> SvgBackend<'a> {
         // its own.
         let _ = write!(
             self.body,
-            "<use href=\"#{p}g{id}\" transform=\"matrix({})\"{} />",
-            self.matrix_buf, self.fill_attr,
+            "<use href=\"#{p}g{id}\" transform=\"matrix({})\"{}{}{} />",
+            self.matrix_buf, self.fill_attr, self.src_attr, self.font_attr,
             p = self.prefix,
         );
         self.close_clips(opened);
@@ -627,6 +686,8 @@ impl<'a> crate::Backend for SvgBackend<'a> {
             return;
         };
         let clip = self.clip_path_data(clip);
+        self.refresh_src_attr();
+        let source = self.src_attr.clone();
         // The image is opaque to the layer stack: close the vectors below it,
         // put the image on top, let later vectors open a new layer above.
         self.flush();
@@ -636,6 +697,7 @@ impl<'a> crate::Backend for SvgBackend<'a> {
             height,
             matrix: image_matrix(transform),
             clip,
+            source,
         }));
     }
 
@@ -650,6 +712,31 @@ impl<'a> crate::Backend for SvgBackend<'a> {
 
     fn get_font(&mut self, font_ref: &MaybeRef<PdfFont>, resolve: &impl Resolve) -> Result<Option<Arc<crate::FontEntry<OutlineBuilder>>>, PdfError> {
         self.cache.get_font(font_ref, resolve)
+    }
+
+    fn set_source(&mut self, obj: Option<PlainRef>) {
+        self.src = obj;
+        self.op = None;
+    }
+
+    fn push_source(&mut self, obj: Option<PlainRef>) {
+        self.src_stack.push((self.src, self.op));
+        self.src = obj;
+        self.op = None;
+    }
+
+    fn pop_source(&mut self) {
+        let (src, op) = self.src_stack.pop().unwrap_or((None, None));
+        self.src = src;
+        self.op = op;
+    }
+
+    fn set_current_font(&mut self, font: Option<PlainRef>) {
+        self.font = font;
+    }
+
+    fn inspect_op(&mut self, op_nr: usize, _op: &pdf::content::Op) {
+        self.op = Some(op_nr);
     }
 
     fn draw_glyph(&mut self, font: &FontRc<Self::Encoder>, glyph: &Glyph<Self::Encoder>, mode: &DrawMode, transform: Transform2F, clip: Option<usize>) {

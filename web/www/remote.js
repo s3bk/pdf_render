@@ -99,6 +99,13 @@ export class Remote {
         return reply.got;
     }
 
+    /** The object graph, as `pdf_structure` returns it (already JSON). */
+    async structure() {
+        const reply = await call('structure');
+        this.#stats(reply);
+        return reply.structure || null;
+    }
+
     async outline() {
         const reply = await call('outline');
         this.#stats(reply);

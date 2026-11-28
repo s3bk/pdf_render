@@ -11,6 +11,7 @@
 const PAGE_ALL = 0xffffffff;
 /** …and this is "not a page number either: the table of contents". */
 export const OUTLINE_ALL = 0xfffffffe;
+export const STRUCTURE_ALL = 0xfffffffd;
 
 let mod = null;
 /** Two `u32` out-parameters in the module's memory, allocated once. */
@@ -241,6 +242,20 @@ export class Doc {
             console.log(`outline: ${e.message}`);
             return [];
         }
+    }
+
+    /** The document's object graph: the trailer, the pages, and every object
+     *  the page tree can reach, with its entries, the references between them
+     *  and who reads each one. One pass over the file, capped rather than
+     *  unbounded — see `structure.rs`. */
+    async structure() {
+        if (!this.#doc) return null;
+        await this.#settle(STRUCTURE_ALL);
+        const ptr = mod.pdf_structure(this.#doc, outLen);
+        const len = u32(outLen)[0];
+        if (!ptr || !len) throw new Error(this.#lastError() || "the structure could not be read");
+        const text = takeText(ptr, len);
+        return JSON.parse(text);
     }
 
     /** Start fetching what page `index` will need, without rendering it, so a

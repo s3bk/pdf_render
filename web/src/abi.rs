@@ -77,7 +77,9 @@ pub unsafe extern "C" fn pdf_fonts(doc: *mut Doc, ptr: *const u8, len: u32) -> i
 
 /// One pass over `page`: either the ranges to fetch, or nothing, meaning the
 /// page is ready (see `pdf_page_svg`). Use `0xFFFF_FFFF` as `page` to open the
-/// document and learn its page count instead.
+/// document and learn its page count instead, `0xFFFF_FFFE` for the outline
+/// ([`pdf_outline`]) and `0xFFFF_FFFD` for the object graph
+/// ([`pdf_structure`]).
 ///
 /// Returns a `[start, len, start, len, …]` table in `u32`, `out_count` pairs
 /// long, to be freed with [`pdf_ranges_free`]. On failure the return is null
@@ -108,7 +110,9 @@ pub unsafe extern "C" fn pdf_page_needs(
             let flat = flat.into_boxed_slice();
             Box::into_raw(flat) as *mut u32
         }
-        Ready::Page | Ready::Opened(_) | Ready::Outline => std::ptr::null_mut(),
+        Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure => {
+            std::ptr::null_mut()
+        }
         Ready::Failed => {
             if !out_count.is_null() {
                 *out_count = u32::MAX;
@@ -162,6 +166,27 @@ pub unsafe extern "C" fn pdf_outline(doc: *mut Doc, out_len: *mut u32) -> *mut u
         return std::ptr::null_mut();
     };
     let Some(json) = doc.take_outline() else {
+        return std::ptr::null_mut();
+    };
+    let bytes = json.into_bytes().into_boxed_slice();
+    if !out_len.is_null() {
+        *out_len = bytes.len() as u32;
+    }
+    Box::into_raw(bytes) as *mut u8
+}
+
+/// The object graph `pdf_page_needs(…, STRUCTURE_ONLY)` just built: JSON,
+/// `{"root": …, "trailer": […], "pages": […], "objects": […], "capped": …}`.
+/// Null if there is none. Free with [`pdf_buf_free`] and the length.
+#[no_mangle]
+pub unsafe extern "C" fn pdf_structure(doc: *mut Doc, out_len: *mut u32) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let Some(doc) = doc.as_mut() else {
+        return std::ptr::null_mut();
+    };
+    let Some(json) = doc.take_structure() else {
         return std::ptr::null_mut();
     };
     let bytes = json.into_bytes().into_boxed_slice();

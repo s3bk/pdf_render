@@ -30,10 +30,11 @@ use pdf_render::pdf::file::{File, NoCache, NoLog};
 use pdf_render::pdf::object::ParseOptions;
 use pdf_render::rangecache::{coalesce, LazyReader, RangeCache};
 use pdf_render::svg_backend::{OutlineBuilder, SvgBackend};
-use pdf_render::{render_page, Cache, MemDir, StandardCache, Transform2F};
+use pdf_render::{render_page, Backend as _, Cache, MemDir, StandardCache, Transform2F};
 
 mod abi;
 pub mod outline;
+mod structure;
 mod svg;
 
 #[cfg(test)]
@@ -45,6 +46,11 @@ pub const OPEN_ONLY: u32 = u32::MAX;
 /// Not a page number: the table of contents, as
 /// [`Doc::take_outline`] hands it out.
 pub const OUTLINE_ONLY: u32 = u32::MAX - 1;
+
+/// Not a page number: the document's structure — every object the document
+/// reaches, and which object points at which — as [`Doc::take_structure`]
+/// hands it out.
+pub const STRUCTURE_ONLY: u32 = u32::MAX - 2;
 
 /// How far a missing range is widened on both sides, in bytes. Small enough
 /// that a guess costs little on a slow link, large enough to swallow the rest
@@ -80,6 +86,9 @@ pub enum Ready {
     Opened(u32),
     /// The outline is in `Doc::ready_outline`; take it with [`Doc::take_outline`].
     Outline,
+    /// The object graph is in `Doc::structure`;
+    /// take it with [`Doc::take_structure`].
+    Structure,
     /// Nothing is missing and it still does not render: [`Doc::error`].
     Failed,
 }
@@ -107,6 +116,7 @@ enum Passed {
     Opened(u32),
     Page(String),
     Outline(String),
+    Structure(String),
 }
 
 /// One document, and the bytes of it that have arrived.
@@ -116,6 +126,7 @@ pub struct Doc {
     ready: Option<(u32, String)>,
     opened: Option<u32>,
     outline: Option<String>,
+    structure: Option<String>,
     error: Option<String>,
     /// The last list handed out. A pass that asks for the same bytes twice has
     /// not lost anything to the network, so it must not loop.
@@ -134,6 +145,7 @@ impl Doc {
             ready: None,
             opened: None,
             outline: None,
+            structure: None,
             error: None,
             last_need: Vec::new(),
         }
@@ -174,6 +186,7 @@ impl Doc {
     pub fn prepare(&mut self, page: u32) -> Ready {
         self.ready = None;
         self.outline = None;
+        self.structure = None;
         let (out, misses) = self.pass(page);
         let missing = self.cache.missing(&misses);
 
@@ -224,6 +237,11 @@ impl Doc {
                 self.error = None;
                 Ready::Outline
             }
+            Ok(Passed::Structure(json)) => {
+                self.structure = Some(json);
+                self.error = None;
+                Ready::Structure
+            }
             Err(e) => {
                 self.error = Some(e);
                 Ready::Failed
@@ -242,6 +260,11 @@ impl Doc {
     /// The outline `prepare(OUTLINE_ONLY)` just built, if any.
     pub fn take_outline(&mut self) -> Option<String> {
         self.outline.take()
+    }
+
+    /// The object graph `prepare(STRUCTURE_ONLY)` just built, if any.
+    pub fn take_structure(&mut self) -> Option<String> {
+        self.structure.take()
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -280,6 +303,13 @@ impl Doc {
                 let json = outline::json(&outline::entries(&file.resolver(), file.get_root()));
                 return Ok(Passed::Outline(json));
             }
+            if page == STRUCTURE_ONLY {
+                let catalog = file.get_root();
+                let resolver = file.resolver();
+                let pages = outline::pages(&resolver, &catalog);
+                let json = structure::json(&resolver, &structure::TrailerView::of(&file), &pages);
+                return Ok(Passed::Structure(json));
+            }
             let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
             let resolver = file.resolver();
             // A page's `id`s are scoped to the page (`p34_`): a viewer may have
@@ -287,6 +317,9 @@ impl Doc {
             let scope = format!("p{page}_");
             let mut backend = SvgBackend::new(render);
             backend.set_id_scope(&scope);
+            // Provenance: ink drawn by the page's own content stream is
+            // attributed to the page object, at the op index that drew it.
+            backend.set_source(Some(page_obj.get_ref()));
             render_page(&mut backend, &resolver, &page_obj, Transform2F::default())
                 .map_err(|e| e.to_string())?;
             let failures = backend.image_failures().to_vec();

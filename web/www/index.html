@@ -270,6 +270,76 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
 }
 #error button:hover { opacity: 1; }
 
+/* -------------------------------------------------------- the structure
+   The document as a graph, beside the page. Not a second document and not a
+   debugger overlay: a column of objects, each with the entries it holds, the
+   references clickable, and the ink a click can point back at. */
+#struct {
+    flex: 0 0 auto; width: 360px; display: flex; flex-direction: column; min-height: 0;
+    background: var(--bar); border-left: 1px solid var(--line);
+}
+#struct[hidden] { display: none; }
+.struct-find {
+    flex: 0 0 auto; height: 28px; margin: 0 .5rem .375rem; padding: 0 .5rem;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--field);
+    font-size: 12px; outline: none;
+}
+.struct-find:focus { border-color: var(--ring); }
+#structlist { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 0 .375rem 1.5rem; }
+.struct-sec {
+    position: sticky; top: 0; z-index: 1; margin: .5rem 0 .25rem; padding: .3rem .5rem;
+    background: var(--bar); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    font-size: 10.5px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--faint);
+}
+.st-object { border-radius: 7px; padding: .16rem 0 .22rem; margin-bottom: 1px; }
+.st-object:hover { background: var(--hover); }
+.st-object.sel { background: color-mix(in srgb, var(--ring) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) 34%, transparent); }
+.st-head {
+    display: flex; align-items: baseline; gap: .4rem; width: 100%; padding: .18rem .5rem;
+    border: 0; border-radius: 6px; background: transparent; color: inherit;
+    cursor: pointer; text-align: left; font-size: 12px;
+}
+.st-num { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--accent); }
+.st-kind { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); }
+.st-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.st-entry {
+    display: flex; gap: .4rem; padding: .06rem .5rem .06rem 1.35rem;
+    font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.st-k { flex: 0 0 auto; color: var(--muted); }
+.st-v { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.st-v.ref { color: var(--accent); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.st-v.ref:hover { text-decoration: underline solid; }
+.st-in { padding: .1rem .5rem .1rem 1.35rem; font-size: 11px; color: var(--faint); }
+.st-in b { font-weight: 600; color: var(--muted); }
+.st-page { display: flex; gap: .4rem; padding: .1rem .5rem; font-size: 12px; }
+.st-page button {
+    border: 0; background: transparent; color: var(--accent); cursor: pointer;
+    padding: 0; font: inherit;
+}
+.st-page .st-v { color: var(--faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.st-sel { padding: .375rem .5rem; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.st-sel b { color: var(--accent); font-weight: 600; }
+
+/* The ink an object painted, marked in the page. A glyph is a `<use>` that
+   inherits its paint, so setting `fill` on it is enough; `!important` beats
+   the attribute the backend wrote. */
+.page .inked { fill: #e0346b !important; stroke: #e0346b !important; }
+.page svg [data-src] { cursor: pointer; }
+.page svg [data-src]:hover { opacity: .82; }
+.inkbox {
+    position: absolute; pointer-events: none; border-radius: 2px;
+    box-shadow: 0 0 0 1.5px #e0346b, 0 0 0 5px color-mix(in srgb, #e0346b 22%, transparent);
+}
+
+@media (max-width: 900px) {
+    /* A panel, not a column: the page keeps the width it has. */
+    #struct {
+        position: fixed; top: 0; bottom: 0; right: 0; width: min(380px, 92vw); z-index: 7;
+        box-shadow: var(--shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    }
+}
 @media (max-width: 720px) {
     #readout { display: none; }
     #title { max-width: 40vw; }
@@ -308,6 +378,12 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
         <span id="readout"></span>
     </div>
     <span class="grow"></span>
+    <button class="icon-btn" id="structbtn" title="structure (s)" aria-label="document structure" aria-expanded="false" aria-controls="struct">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 4H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/>
+            <path d="M15 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/>
+        </svg>
+    </button>
     <button class="icon-btn" id="openbtn" title="open another PDF" aria-label="open another PDF" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/>
@@ -349,6 +425,18 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
     </div>
 </div>
 </div>
+
+<aside id="struct" aria-label="document structure" hidden>
+    <div class="side-head">
+        <span>Structure</span>
+        <button class="icon-btn" id="structclose" title="hide structure (s)" aria-label="hide structure">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
+    </div>
+    <input id="structfind" class="struct-find" type="search" placeholder="filter objects…" spellcheck="false" aria-label="filter objects">
+    <div class="st-sel" id="structsel" hidden></div>
+    <div id="structlist"></div>
+</aside>
 
 <div id="dock">
     <button id="prev" title="previous page (←)" aria-label="previous page">
@@ -480,6 +568,7 @@ async function open(url, startAt = 1) {
         // Straight to the page asked for: the point of the range table is that
         // landing on page 20 costs page 20, not pages 1–20.
         await show(Math.min(Math.max(1, startAt), state.pages) - 1);
+        structureReset();
         refreshToc();
     } catch (e) { fail(e); } finally { busy(false); }
 }
@@ -665,6 +754,7 @@ async function renderPage(k, el, mine) {
     const t1 = performance.now();
     if (mine !== gen || state.doc !== doc || state.mounted.get(k) !== el) return;
     el.innerHTML = svg;
+    if (structSel) showInk(structSel, structOp);
     const t2 = performance.now();
     // A page that is not the size we assumed moves everything below it: say so
     // and put the column back together, keeping the reader where they were.
@@ -1061,11 +1151,325 @@ addEventListener("keydown", (e) => {
         case "0": state.zoom = "page"; fit(); break;
         case "f": zoomCycle(); break;
         case "t": sideOpen = !sideOpen; applySide(); break;
+        case "s": structOpen = !structOpen; applyStruct(); break;
         case "Escape": clearError(); $("openform").hidden = true; break;
         default: return;
     }
     e.preventDefault();
 });
+
+// --- the structure page --------------------------------------------------
+//
+// The document as a graph, beside the page: every object the page tree can
+// reach, what each one says, and which object points at which. The link runs
+// both ways on purpose. Every element the backend writes carries `data-src`
+// (the object whose content stream was running), `data-op` (the index of the
+// operator in that stream) and, for a glyph, `data-res` (its font), so a click
+// on a shape names the bytes that drew it; a click on an object shows what it
+// paints.
+//
+// This is the question a program that edits a PDF has to answer before it can
+// delete a part and know the part is gone: not "what does the page look like",
+// but "which bytes put this mark here, and what else reads them".
+
+const STRUCT_KEY = "pdf-viewer-structure";
+const structPanel = $("struct"), structList = $("structlist");
+let structOpen = false;
+let structJson = null;              // the parsed graph, once read
+let structBy = new Map();           // object id -> its node
+let structRows = new Map();         // object id -> its block in the list
+let structSel = null;               // the object selected, if any
+let structOp = null;                // the op that named it, if a click did
+let structRes = null;               // the font of a clicked glyph, if any
+try { structOpen = localStorage.getItem(STRUCT_KEY) === "1"; } catch {}
+
+function applyStruct(save = true) {
+    structPanel.hidden = !structOpen;
+    $("structbtn").setAttribute("aria-expanded", String(structOpen));
+    if (save) try { localStorage.setItem(STRUCT_KEY, structOpen ? "1" : "0"); } catch {}
+    if (structOpen) ensureStructure();
+}
+$("structbtn").onclick = () => { structOpen = !structOpen; applyStruct(); };
+$("structclose").onclick = () => { structOpen = false; applyStruct(); $("structbtn").focus(); };
+
+function structNote(text) {
+    const div = document.createElement("div");
+    div.className = "toc-note";
+    div.textContent = text;
+    structList.appendChild(div);
+    return div;
+}
+
+/** Forget the graph of the document that was open. */
+function structureReset() {
+    structJson = null;
+    structBy = new Map();
+    structRows = new Map();
+    structSel = null;
+    structRes = null;
+    structList.textContent = "";
+    const sel = $("structsel");
+    if (sel) sel.hidden = true;
+    if (structOpen) ensureStructure();
+}
+
+/** Read the graph once, queued with the page renders: the module works on one
+ *  document at a time and renders one thing at a time. */
+function ensureStructure() {
+    const doc = state.doc;
+    if (!doc) { if (!structList.childElementCount) structNote("no document"); return Promise.resolve(); }
+    if (structJson) return Promise.resolve();
+    structList.textContent = "";
+    structNote("reading the structure …");
+    const mine = gen;
+    const run = renderTurn.then(async () => {
+        if (mine !== gen || state.doc !== doc) return;
+        let json = null;
+        try { json = await doc.structure(); } catch (e) { console.log(`structure: ${e.message || e}`); }
+        if (mine !== gen || state.doc !== doc) return;
+        if (!json) { structList.textContent = ""; structNote("the structure could not be read."); return; }
+        structJson = json;
+        structBy = new Map(json.objects.map((o) => [o.id, o]));
+        drawStructure();
+        console.log(`structure: ${json.objects.length} object(s)${json.capped ? ", capped" : ""}`);
+    });
+    renderTurn = run.catch(() => {});
+    return run;
+}
+
+/** One entry of a dictionary or array: `key  value`, the value a link when it
+ *  is a reference. */
+function entryRow(e) {
+    const row = document.createElement("div");
+    row.className = "st-entry";
+    const k = document.createElement("span");
+    k.className = "st-k";
+    k.textContent = e.k;
+    const v = document.createElement("span");
+    v.className = e.r ? "st-v ref" : "st-v";
+    v.textContent = e.v;
+    v.title = e.v;
+    if (e.r) {
+        v.dataset.ref = e.r;
+        v.onclick = (ev) => { ev.stopPropagation(); selectObject(e.r, null); };
+    }
+    row.append(k, v);
+    return row;
+}
+
+function objectBlock(node, title) {
+    const block = document.createElement("div");
+    block.className = "st-object";
+    if (node.id) {
+        block.dataset.id = node.id;
+        structRows.set(node.id, block);
+    }
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "st-head";
+    const num = document.createElement("span");
+    num.className = "st-num";
+    num.textContent = title ?? node.id;
+    const kind = document.createElement("span");
+    kind.className = "st-kind";
+    kind.textContent = node.kind || "";
+    const label = document.createElement("span");
+    label.className = "st-label";
+    label.textContent = node.label || "";
+    head.append(num, kind, label);
+    if (node.id) head.onclick = () => selectObject(node.id, null);
+    block.appendChild(head);
+    for (const e of node.entries || []) block.appendChild(entryRow(e));
+    if (node.in && node.in.length) {
+        const back = document.createElement("div");
+        back.className = "st-in";
+        back.append("read by ");
+        const b = document.createElement("b");
+        b.textContent = node.in.join(", ");
+        back.append(b);
+        block.appendChild(back);
+    }
+    return block;
+}
+
+function drawStructure() {
+    const json = structJson;
+    structList.textContent = "";
+    structRows = new Map();
+    if (!json) return;
+
+    const trailer = document.createElement("div");
+    trailer.className = "struct-sec";
+    trailer.textContent = "trailer";
+    structList.appendChild(trailer);
+    structList.appendChild(objectBlock({ kind: "trailer", label: json.root ? `root ${json.root}` : "", entries: json.trailer }, "trailer"));
+
+    const pagesSec = document.createElement("div");
+    pagesSec.className = "struct-sec";
+    pagesSec.textContent = `pages (${json.pages.length})`;
+    structList.appendChild(pagesSec);
+    for (const p of json.pages) {
+        const row = document.createElement("div");
+        row.className = "st-page";
+        const go = document.createElement("button");
+        go.type = "button";
+        go.textContent = `page ${p.n}`;
+        go.onclick = () => { show(p.n - 1); if (p.id) selectObject(p.id, null); };
+        const id = document.createElement("span");
+        id.className = "st-v";
+        id.textContent = p.id || "—";
+        row.append(go, id);
+        if (p.id) {
+            id.style.cursor = "pointer";
+            id.onclick = () => selectObject(p.id, null);
+        }
+        structList.appendChild(row);
+    }
+
+    const objs = document.createElement("div");
+    objs.className = "struct-sec";
+    objs.textContent = `objects (${json.objects.length}${json.capped ? ", capped" : ""})`;
+    structList.appendChild(objs);
+    const frag = document.createDocumentFragment();
+    for (const node of json.objects) frag.appendChild(objectBlock(node));
+    structList.appendChild(frag);
+
+    filterStructure();
+    if (structSel) selectObject(structSel, structOp);
+}
+
+/** Keep only the objects whose text mentions the query, and the entries that
+ *  do; a block with no surviving entry is dropped with them. */
+function filterStructure() {
+    const q = ($("structfind").value || "").trim().toLowerCase();
+    let shown = 0;
+    for (const [id, block] of structRows) {
+        const head = block.querySelector(".st-head");
+        const headText = (id + " " + (head ? head.textContent : "")).toLowerCase();
+        let any = headText.includes(q);
+        for (const row of block.querySelectorAll(".st-entry")) {
+            const hit = !q || row.textContent.toLowerCase().includes(q) || headText.includes(q);
+            row.hidden = !hit;
+            if (hit) any = true;
+        }
+        block.hidden = !any;
+        if (any) shown++;
+    }
+    for (const row of structList.querySelectorAll(".st-page")) row.hidden = !!q && !row.textContent.toLowerCase().includes(q);
+    let note = structList.querySelector(".st-filter-note");
+    if (q && !shown) {
+        if (!note) {
+            note = document.createElement("div");
+            note.className = "toc-note st-filter-note";
+            structList.appendChild(note);
+        }
+        note.textContent = `no object mentions “${q}”.`;
+    } else if (note) note.remove();
+}
+$("structfind").addEventListener("input", () => { if (structJson) filterStructure(); });
+
+/** Name the object (and op) selected, in the panel's one-line head. */
+function describeSel() {
+    const el = $("structsel");
+    el.hidden = false;
+    el.textContent = "";
+    const add = (text, cls) => {
+        const span = document.createElement("span");
+        if (cls) span.className = cls;
+        span.textContent = text;
+        el.append(span);
+        return span;
+    };
+    if (!structSel) { el.hidden = true; return; }
+    add("object ");
+    const b = add(structSel, "st-num");
+    b.style.fontWeight = "600";
+    if (structOp != null) add(` · op ${structOp}`);
+    if (structRes) {
+        add(" · font ");
+        const f = add(structRes, "st-num");
+        f.dataset.ref = structRes;
+        f.style.cursor = "pointer";
+        f.onclick = () => selectObject(structRes, null);
+    }
+    const node = structBy.get(structSel);
+    if (node && node.label) add(` · ${node.label}`, "st-label");
+}
+
+/** Select an object: mark its row, show what it paints, say what it is. */
+function selectObject(id, op, res) {
+    structSel = id;
+    structOp = op == null ? null : op;
+    structRes = res || null;
+    for (const [k, block] of structRows) block.classList.toggle("sel", k === id);
+    const block = structRows.get(id);
+    if (block && !block.hidden) block.scrollIntoView({ block: "nearest" });
+    describeSel();
+    showInk(id, structOp);
+    // The object may not be drawn on a page that is in the DOM: if a page
+    // object reads it, go there, and the render's end puts the ink back.
+    if (structRes == null && !document.querySelector(`.page [data-src="${CSS.escape(id)}"]`)) {
+        const node = structBy.get(id);
+        const pageOf = new Map(structJson ? structJson.pages.filter((p) => p.id).map((p) => [p.id, p.n - 1]) : []);
+        for (const from of (node && node.in) || []) {
+            if (pageOf.has(from)) { show(pageOf.get(from)); break; }
+        }
+    }
+}
+
+/** Mark every element on the mounted pages that came from object `id` — all
+ *  of them, or the ones the op `op` drew — with a box around the lot. */
+function showInk(id, op) {
+    for (const el of document.querySelectorAll(".inked")) el.classList.remove("inked");
+    for (const el of document.querySelectorAll(".inkbox")) el.remove();
+    if (!id) return;
+    const sel = `.page [data-src="${CSS.escape(id)}"]`;
+    let all = [];
+    for (const el of document.querySelectorAll(sel)) all.push(el);
+    let hits = all;
+    if (op != null) {
+        const only = all.filter((el) => el.getAttribute("data-op") === String(op));
+        if (only.length) hits = only;
+    }
+    if (!hits.length) return;
+    for (const el of hits) el.classList.add("inked");
+    // One box around all of it: the page is the positioning context, so the
+    // union of the screen rects goes back into its own coordinates.
+    const page = hits[0].closest(".page");
+    if (!page) return;
+    const base = page.getBoundingClientRect();
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (const el of hits) {
+        const box = el.getBoundingClientRect();
+        if (!box.width && !box.height) continue;
+        l = Math.min(l, box.left); t = Math.min(t, box.top);
+        r = Math.max(r, box.right); b = Math.max(b, box.bottom);
+    }
+    if (!Number.isFinite(l)) return;
+    const mark = document.createElement("div");
+    mark.className = "inkbox";
+    mark.style.left = `${l - base.left - 4}px`;
+    mark.style.top = `${t - base.top - 4}px`;
+    mark.style.width = `${r - l + 8}px`;
+    mark.style.height = `${b - t + 8}px`;
+    page.appendChild(mark);
+}
+
+/** A click on the page: the element's `data-src`/`data-op`/`data-res` name the
+ *  bytes that drew it, so show them. */
+pages.addEventListener("click", (e) => {
+    const target = e.target instanceof Element ? e.target.closest("[data-src]") : null;
+    if (!target) return;
+    const id = target.getAttribute("data-src");
+    if (!id) return;
+    const op = Number(target.getAttribute("data-op"));
+    const res = target.getAttribute("data-res");
+    if (!structOpen) { structOpen = true; applyStruct(); }
+    ensureStructure();
+    selectObject(id, Number.isFinite(op) ? op : null, res);
+});
+
+applyStruct(false);
 
 // --- a file from this device --------------------------------------------
 
@@ -1115,6 +1519,7 @@ async function openLocal(f) {
         $("openbtn").hidden = false;
         say(`${state.pages} page(s), ${fmt(opened.length)}`);
         await show(0);
+        structureReset();
         refreshToc();
     } catch (e) { fail(e); } finally { busy(false); }
 }

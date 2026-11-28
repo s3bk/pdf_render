@@ -131,6 +131,14 @@ const ops = {
         return { got, ...stats() };
     },
 
+    async structure() {
+        if (!doc) return { structure: null };
+        const t0 = performance.now();
+        const structure = await doc.structure();
+        console.log(`structure: ${Math.round(performance.now() - t0)} ms`);
+        return { structure, ...stats() };
+    },
+
     async outline() {
         if (!doc) return { entries: [] };
         return { entries: await doc.outline(), ...stats() };

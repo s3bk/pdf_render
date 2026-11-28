@@ -348,6 +348,17 @@ impl<'a, R: Resolve, B: Backend> RenderState<'a, R, B> {
             Op::TextScaling { horiz_scale } => self.text_state.horiz_scale = 0.01 * horiz_scale,
             Op::Leading { leading } => self.text_state.leading = leading,
             Op::TextFont { ref name, size } => {
+                // Provenance: remember which object the font is, before the
+                // load can fail — a font that fails to load still leaves the
+                // glyphs (drawn as nothing) attributed to it.
+                let font_src = match self.resources.fonts.get(name) {
+                    Some(lazy) => match lazy.primitive {
+                        Primitive::Reference(r) => Some(r),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                self.backend.set_current_font(font_src);
                 let font = match self.resources.fonts.get(name) {
                     Some(font_ref) => match font_ref.load(self.resolve) {
                         Ok(font) => match self.backend.get_font(&font, self.resolve) {
@@ -470,7 +481,12 @@ impl<'a, R: Resolve, B: Backend> RenderState<'a, R, B> {
                         }
                     }
                     XObject::Form(ref content) => {
-                        self.draw_form(content)?;
+                        // Provenance: what this form paints comes from the
+                        // form's own stream, not from the page's.
+                        self.backend.push_source(Some(xobject_ref.get_inner()));
+                        let drawn = self.draw_form(content);
+                        self.backend.pop_source();
+                        drawn?;
                     }
                     XObject::Postscript(ref ps) => {
                         let data = ps.data(self.resolve)?;
@@ -1218,6 +1234,14 @@ impl<'a, R: Resolve, B: Backend> RenderState<'a, R, B> {
             Some(cs) => Ok(cs),
             None => Err(PdfError::Other { msg: format!("color space {:?} not present", name) })
         }
+    }
+    /// Provenance for a stream that has no object of its own to name (a
+    /// pattern cell): what it draws is not attributable to the caller's op.
+    pub fn push_unknown_source(&mut self) {
+        self.backend.push_source(None);
+    }
+    pub fn pop_unknown_source(&mut self) {
+        self.backend.pop_source();
     }
     fn flush(&mut self) {
         if !self.current_contour.is_empty() {
