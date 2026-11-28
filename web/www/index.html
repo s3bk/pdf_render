@@ -332,6 +332,10 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
     position: absolute; pointer-events: none; border-radius: 2px;
     box-shadow: 0 0 0 1.5px #e0346b, 0 0 0 5px color-mix(in srgb, #e0346b 22%, transparent);
 }
+.inkbox.wide {
+    border-radius: 3px;
+    box-shadow: 0 0 0 2px #e0346b, 0 0 26px 6px color-mix(in srgb, #e0346b 30%, transparent);
+}
 
 @media (max-width: 900px) {
     /* A panel, not a column: the page keeps the width it has. */
@@ -1181,6 +1185,7 @@ let structRows = new Map();         // object id -> its block in the list
 let structSel = null;               // the object selected, if any
 let structOp = null;                // the op that named it, if a click did
 let structRes = null;               // the font of a clicked glyph, if any
+let structByRef = null;             // the object whose stream placed a clicked XObject
 try { structOpen = localStorage.getItem(STRUCT_KEY) === "1"; } catch {}
 
 function applyStruct(save = true) {
@@ -1392,15 +1397,22 @@ function describeSel() {
         f.style.cursor = "pointer";
         f.onclick = () => selectObject(structRes, null);
     }
+    if (structByRef) {
+        add(" · placed by ");
+        const b = add(structByRef, "st-num");
+        b.style.cursor = "pointer";
+        b.onclick = () => selectObject(structByRef, null);
+    }
     const node = structBy.get(structSel);
     if (node && node.label) add(` · ${node.label}`, "st-label");
 }
 
 /** Select an object: mark its row, show what it paints, say what it is. */
-function selectObject(id, op, res) {
+function selectObject(id, op, res, by) {
     structSel = id;
     structOp = op == null ? null : op;
     structRes = res || null;
+    structByRef = by || null;
     for (const [k, block] of structRows) block.classList.toggle("sel", k === id);
     const block = structRows.get(id);
     if (block && !block.hidden) block.scrollIntoView({ block: "nearest" });
@@ -1432,7 +1444,11 @@ function showInk(id, op) {
         if (only.length) hits = only;
     }
     if (!hits.length) return;
-    for (const el of hits) el.classList.add("inked");
+    // A page object owns every mark on its page: recolouring 27 000 elements
+    // is both useless and slow. Past a threshold the box alone says where it
+    // is, and the head says how much there is.
+    const many = hits.length > 1500;
+    if (!many) for (const el of hits) el.classList.add("inked");
     // One box around all of it: the page is the positioning context, so the
     // union of the screen rects goes back into its own coordinates.
     const page = hits[0].closest(".page");
@@ -1447,7 +1463,7 @@ function showInk(id, op) {
     }
     if (!Number.isFinite(l)) return;
     const mark = document.createElement("div");
-    mark.className = "inkbox";
+    mark.className = many ? "inkbox wide" : "inkbox";
     mark.style.left = `${l - base.left - 4}px`;
     mark.style.top = `${t - base.top - 4}px`;
     mark.style.width = `${r - l + 8}px`;
@@ -1455,18 +1471,37 @@ function showInk(id, op) {
     page.appendChild(mark);
 }
 
+/** The ink nearest a point: at fit-to-width a glyph is a hairline, so a click
+ *  that lands between its strokes should still name it. */
+function nearestInk(x, y) {
+    const at = document.elementFromPoint(x, y);
+    const page = at && at.closest ? at.closest(".page") : null;
+    const scope = page || pages;
+    let best = null, bestD = 10;
+    for (const cand of scope.querySelectorAll("use[data-src], image[data-src], path[data-src]")) {
+        const b = cand.getBoundingClientRect();
+        const dx = Math.max(b.left - x, 0, x - b.right);
+        const dy = Math.max(b.top - y, 0, y - b.bottom);
+        const d = Math.hypot(dx, dy);
+        if (d < bestD) { bestD = d; best = cand; }
+    }
+    return best;
+}
+
 /** A click on the page: the element's `data-src`/`data-op`/`data-res` name the
  *  bytes that drew it, so show them. */
 pages.addEventListener("click", (e) => {
-    const target = e.target instanceof Element ? e.target.closest("[data-src]") : null;
+    let target = e.target instanceof Element ? e.target.closest("[data-src]") : null;
+    if (!target) target = nearestInk(e.clientX, e.clientY);
     if (!target) return;
     const id = target.getAttribute("data-src");
     if (!id) return;
     const op = Number(target.getAttribute("data-op"));
     const res = target.getAttribute("data-res");
+    const by = target.getAttribute("data-by");
     if (!structOpen) { structOpen = true; applyStruct(); }
     ensureStructure();
-    selectObject(id, Number.isFinite(op) ? op : null, res);
+    selectObject(id, Number.isFinite(op) ? op : null, res, by);
 });
 
 applyStruct(false);

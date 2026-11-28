@@ -687,7 +687,20 @@ impl<'a> crate::Backend for SvgBackend<'a> {
         };
         let clip = self.clip_path_data(clip);
         self.refresh_src_attr();
-        let source = self.src_attr.clone();
+        // The ink is the image object, not the stream that ran the `Do` that
+        // placed it: name the image as the source, keep the `Do`'s index as
+        // the op, and say who ran it.
+        let placed_by = self.src;
+        let op = self.op;
+        self.src = Some(xobject_ref.get_inner());
+        self.op = op;
+        self.refresh_src_attr();
+        let mut source = self.src_attr.clone();
+        if let Some(r) = placed_by {
+            let _ = write!(source, " data-by=\"{}.{}\"", r.id, r.gen);
+        }
+        self.src = placed_by;
+        self.op = op;
         // The image is opaque to the layer stack: close the vectors below it,
         // put the image on top, let later vectors open a new layer above.
         self.flush();

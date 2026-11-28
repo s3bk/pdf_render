@@ -36,9 +36,12 @@ network, the DOM or `eval`, and what the host has to audit is the export list:
 ```sh
 cd web
 cargo build --release                 # web/.cargo/config.toml picks the target
-cargo run -p pdf_web --bin wasm_strip -- \
-    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/pdf_web.wasm" \
-    www/pdf_web.wasm
+# The stripper itself has to run on the host: inside `web`,
+# `.cargo/config.toml` sets `build.target = wasm32-unknown-unknown`, so cargo
+# would build a wasm binary that cannot be run. From the repo root it does not.
+cd ..
+cargo run --release -p pdf_web --bin wasm_strip -- \
+    target/wasm32-unknown-unknown/release/pdf_web.wasm web/www/pdf_web.wasm
 ```
 
 The last step drops the `name` section: 900 kB of identifiers that only a
