@@ -20,4 +20,4 @@ flate2 = "1"
 
 [dev-dependencies]
 # Only for the tests: a simulated network in front of the same code path.
-pdf = { path = "../../pdf/pdf", default-features = false, features = ["cache", "dump"] }
+pdf = { git = "https://github.com/pdf-rs/pdf", default-features = false, features = ["cache", "dump"] }

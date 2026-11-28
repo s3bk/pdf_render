@@ -25,6 +25,31 @@ fn symbol_code(unicode: Option<&str>) -> Option<u32> {
         .map(|code| code as u32)
 }
 
+/// Whether a base encoding means "every character code is two bytes, big
+/// endian": the identity CMaps, and Adobe's `Uni*` CMaps in their UCS-2 and
+/// UTF-16 flavours (`UniJIS-UCS2-H`, `UniGB-UTF16-V`, … — 9.7.5.2, Table 118).
+///
+/// The UTF-8 and UTF-32 flavours are not two bytes per code and are left out.
+/// The `pdf` crate grows the same test as `BaseEncoding::is_unicode_cmap`; this
+/// stays here until pdf_render can rely on a released pdf that has it.
+fn is_two_byte_cmap(base_encoding: Option<&BaseEncoding>) -> bool {
+    match base_encoding {
+        Some(BaseEncoding::IdentityH) => true,
+        Some(BaseEncoding::Other(name)) => {
+            if name == "Identity-V" {
+                return true;
+            }
+            if !name.starts_with("Uni") {
+                return false;
+            }
+            // Uni<registry>[-<ordering>]-<encoding>-[HV]: the encoding is the
+            // second field from the end.
+            name.rsplit('-').nth(1).map(|e| e == "UCS2" || e == "UTF16").unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
 /// The glyph name pdf_encoding knows for a character. The free clones of the
 /// standard fonts carry glyph names but often no unicode map, so a name is the
 /// only handle on a glyph.
@@ -229,7 +254,10 @@ impl<E: Encoder + 'static> FontEntry<E> {
                     }).collect()
                 }
             }
-        } else if base_encoding == Some(&BaseEncoding::IdentityH) {
+        } else if is_two_byte_cmap(base_encoding) {
+            // Identity-H/V and the Unicode CMaps that are two bytes per code
+            // (`UniJIS-UCS2-H`, `UniGB-UTF16-V`, …) — issue #11. The code is
+            // then the Unicode value, so the font's own cmap maps it to a glyph.
             is_cid = true;
             build_map()
         } else {
