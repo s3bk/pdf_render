@@ -1190,7 +1190,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "font"
 version = "0.1.0"
-source = "git+https://github.com/pdf-rs/font?rev=032f427839837c6e1fac7333bd4039d3482d17a7#032f427839837c6e1fac7333bd4039d3482d17a7"
+source = "git+https://github.com/s3bk/font?rev=5822d41d3921726ccec713101ee2ecb4d33a5b84#5822d41d3921726ccec713101ee2ecb4d33a5b84"
 dependencies = [
  "decorum",
  "indexmap 1.9.3",

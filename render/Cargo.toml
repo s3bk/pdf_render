@@ -100,7 +100,7 @@ git = "https://github.com/pdf-rs/pdf"
 
 [dependencies]
 log = "0.4"
-font = { git = "https://github.com/pdf-rs/font", rev = "032f427839837c6e1fac7333bd4039d3482d17a7", features = ["cff"] }
+font = { git = "https://github.com/s3bk/font", rev = "5822d41d3921726ccec713101ee2ecb4d33a5b84", features = ["cff"] }
 pdf_encoding = "0.4"
 itertools = "*"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
