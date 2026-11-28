@@ -29,8 +29,12 @@ pathfinder_export = { git = "https://github.com/servo/pathfinder" }
 log = { version = "0.4" }
 structopt = "0.3"
 font = { git = "https://github.com/pdf-rs/font" }
-pdf_encoding = "0.1"
 itertools = "*"
+# pathfinder_view (below) is written against winit's 0.29 *beta* API —
+# `run_return`, `ControlFlow::Exit`, `physical_key` as a `KeyCode` — none of
+# which survive winit 0.29 stable. Pinning the exact beta is what makes the
+# viewer build; drop this line once pathfinder_view is fixed.
+winit = "=0.29.0-beta.0"
 image = "0.25"
 
 [dev-dependencies]
