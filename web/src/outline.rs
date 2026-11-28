@@ -279,71 +279,13 @@ fn action_page(
 /// A title as text.
 ///
 /// A PDF string is one of three things: UTF-16BE with a BOM, UTF-8 with a BOM,
-/// or PDFDocEncoding — Latin-1 everywhere except 0x18–0x1F and 0x80–0xA0,
-/// where the punctuation a book's headings are full of lives: the curly quotes,
-/// the dashes, the ellipsis. Reading those bytes as if they were UTF-8 is what
-/// turns "Editors' Introduction" into "Editors\u{fffd} Introduction", so the
-/// bytes are decoded as what the specification says they are, and only a string
-/// that is valid UTF-8 throughout is taken at its word.
+/// or PDFDocEncoding (7.9.2.2, Annex D) — Latin-1 everywhere except 0x18–0x1F
+/// and 0x80–0xA0, where the punctuation a book's headings are full of lives:
+/// the curly quotes, the dashes, the ellipsis. `pdf` decodes all three; the
+/// `true` also takes a string with no BOM at its word when it is valid UTF-8
+/// throughout, which is what some writers emit.
 fn text(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xfe, 0xff]) {
-        return pdf_render::pdf::font::utf16be_to_string_lossy(&bytes[2..]);
-    }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| pdfdoc_char(b)).collect(),
-    }
-}
-
-/// PDFDocEncoding, Annex D of PDF 32000-1: the codes that are not Latin-1.
-fn pdfdoc_char(b: u8) -> char {
-    match b {
-        0x18 => '\u{02d8}',
-        0x19 => '\u{02c7}',
-        0x1a => '\u{02c6}',
-        0x1b => '\u{02d9}',
-        0x1c => '\u{02dd}',
-        0x1d => '\u{02db}',
-        0x1e => '\u{02da}',
-        0x1f => '\u{02dc}',
-        0x80 => '\u{2022}',
-        0x81 => '\u{2020}',
-        0x82 => '\u{2021}',
-        0x83 => '\u{2026}',
-        0x84 => '\u{2014}',
-        0x85 => '\u{2013}',
-        0x86 => '\u{0192}',
-        0x87 => '\u{2044}',
-        0x88 => '\u{2039}',
-        0x89 => '\u{203a}',
-        0x8a => '\u{2212}',
-        0x8b => '\u{2030}',
-        0x8c => '\u{201e}',
-        0x8d => '\u{201c}',
-        0x8e => '\u{201d}',
-        0x8f => '\u{2018}',
-        0x90 => '\u{2019}',
-        0x91 => '\u{201a}',
-        0x92 => '\u{2122}',
-        0x93 => '\u{fb01}',
-        0x94 => '\u{fb02}',
-        0x95 => '\u{0141}',
-        0x96 => '\u{0152}',
-        0x97 => '\u{0160}',
-        0x98 => '\u{0178}',
-        0x99 => '\u{017d}',
-        0x9a => '\u{0131}',
-        0x9b => '\u{0142}',
-        0x9c => '\u{0153}',
-        0x9d => '\u{0161}',
-        0x9e => '\u{017e}',
-        // 0x9F is not assigned; nothing sensible to show, so say so.
-        0x9f => '\u{fffd}',
-        0xa0 => '\u{20ac}',
-        // 0x00–0x17 and 0x20–0xFF are Latin-1.
-        b => b as char,
-    }
+    pdf_render::pdf::primitive::PdfString::new(bytes.into()).to_string_lossy_with(true)
 }
 
 #[cfg(test)]

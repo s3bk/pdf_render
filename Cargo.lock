@@ -1510,7 +1510,7 @@ source = "git+https://github.com/s3bk/glyphmatcher#1958392699b875695a22b332f1e49
 dependencies = [
  "font 0.1.1",
  "istring 0.3.4 (git+https://github.com/s3bk/istring)",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "pathfinder_content",
  "pathfinder_geometry",
  "pdf_encoding 0.3.0",
@@ -2732,7 +2732,7 @@ version = "0.1.1"
 source = "git+https://github.com/s3bk/pathfinder_view#4c3b70bea706a896dcbbb35f60651680a54d6f23"
 dependencies = [
  "bincode",
- "cfg-if 1.0.0",
+ "cfg-if 0.1.10",
  "gl",
  "glutin",
  "glutin-winit",
@@ -2773,7 +2773,7 @@ dependencies = [
 [[package]]
 name = "pdf"
 version = "0.10.0"
-source = "git+https://github.com/pdf-rs/pdf#2f265c2d345e23b666c023801181e0fc54c2ad18"
+source = "git+https://github.com/pdf-rs/pdf#31df95c7a9cf5dab11fdc412e1c8af7e04b0769f"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
@@ -2803,7 +2803,7 @@ dependencies = [
 [[package]]
 name = "pdf_derive"
 version = "0.3.0"
-source = "git+https://github.com/pdf-rs/pdf#2f265c2d345e23b666c023801181e0fc54c2ad18"
+source = "git+https://github.com/pdf-rs/pdf#31df95c7a9cf5dab11fdc412e1c8af7e04b0769f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2843,7 +2843,7 @@ dependencies = [
  "image",
  "instant",
  "istring 0.3.4 (git+https://github.com/s3bk/istring)",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "log",
  "once_cell",
  "pathfinder_color",
@@ -2874,7 +2874,7 @@ dependencies = [
  "font 0.1.1",
  "getrandom 0.2.10",
  "image",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "js-sys",
  "log",
  "pathfinder_color",
