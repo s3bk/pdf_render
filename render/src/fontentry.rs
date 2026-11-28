@@ -291,6 +291,27 @@ impl<E: Encoder + 'static> FontEntry<E> {
                             }
                         }
                     }
+                    // The font's own encoding has no slot for some of the
+                    // characters the PDF's encoding puts at a code: a subset
+                    // built by InDesign keeps WinAnsi as the base encoding but
+                    // its glyphs at InDesign's own codes, so `trademark` at
+                    // 0x99 transcodes to nothing and the sign is dropped. The
+                    // page still says, in /ToUnicode, which character each
+                    // code stands for, and the font's cmap knows that
+                    // character — use it for the codes the encoding missed
+                    // (#14, the missing ™).
+                    if let Some(ref to_unicode) = to_unicode {
+                        for (code, uni) in to_unicode.iter() {
+                            if cmap.contains_key(&code) {
+                                continue;
+                            }
+                            if let Some(gid) = uni.chars().next()
+                                .and_then(|c| font.gid_for_unicode_codepoint(c as u32)
+                                    .or_else(|| font.gid_for_name(uni))) {
+                                cmap.insert(code, (gid, Some((*uni).into())));
+                            }
+                        }
+                    }
                 },
                 (Some(enc), None) => {
                     if let Some(encoder) = enc.to(Encoding::Unicode) {
