@@ -406,7 +406,11 @@ export class GpuDocument {
             const room = Math.min(MAX_SIDE / Math.max(this.#css[0] * z, 1), MAX_SIDE / Math.max(this.#css[1] * z, 1));
             sharp = Math.min(dpr, Math.max(room, 1));
         }
-        const scale = z * (96 / 72) * sharp;
+        // How many CSS pixels an inch is worth here: 96 unless the reader has
+        // described the panel (see `cssPPI` in the viewer), because a page at
+        // 100% is meant to be its real size on the glass.
+        const inch = Math.min(Math.max(Number(globalThis.PDF_CSS_PPI) || 96, 24), 1200);
+        const scale = z * (inch / 72) * sharp;
         const out = await this.#doc.page(index, canvas, scale);
         this.workerMs = Math.round(performance.now() - t0);
         if (out && out.canvas) {

@@ -156,6 +156,49 @@ header {
 .icon-btn svg { width: 17px; height: 17px; }
 :where(button, input, .card):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
+/* --------------------------------------------------------- the panel size
+   "100%" is a claim about the glass, and the browser will not say what an
+   inch is worth: `devicePixelRatio` is a ratio of pixels, not a density. So
+   the reader describes the panel once — pixels, and millimetres or ppi — and
+   this is where. The card and the ruler are drawn at the size that answer
+   implies: held against the real thing, they say whether it is right. */
+#cfg {
+    border: 0; padding: 0; border-radius: 16px; width: min(660px, calc(100vw - 28px));
+    max-height: calc(100dvh - 40px); overflow: auto;
+    background: var(--bg); color: var(--ink); box-shadow: var(--shadow);
+}
+#cfg::backdrop { background: rgba(10, 12, 16, .42); }
+#cfg form { padding: 1.05rem 1.2rem 1rem; display: flex; flex-direction: column; gap: .7rem; }
+#cfg h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+#cfg .note { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); }
+#cfg .note b { font-weight: 550; color: var(--ink); }
+#cfg .grid { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem .75rem; }
+#cfg label { display: flex; align-items: center; gap: .4rem; min-width: 0;
+             font-size: 12px; color: var(--muted); }
+#cfg label > span { flex: 0 0 auto; }
+#cfg input {
+    flex: 1 1 auto; min-width: 0; width: 100%; height: 30px; padding: 0 .45rem;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--field);
+    font-size: 13px; font-variant-numeric: tabular-nums; outline: none;
+    transition: border-color .12s, box-shadow .12s;
+}
+#cfg input:focus { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent); }
+#cfg input::-webkit-outer-spin-button, #cfg input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+#cfg input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+#cfg .step { flex: 0 0 auto; width: 26px; height: 30px; padding: 0; border: 1px solid var(--line);
+             border-radius: 7px; background: var(--field); cursor: pointer; font-size: 13px;
+             line-height: 1; color: var(--muted); }
+#cfg .step:hover { background: var(--hover); color: var(--ink); }
+#cfg .derived { font-size: 11.5px; line-height: 1.55; color: var(--faint);
+                font-variant-numeric: tabular-nums; }
+#cfg .aidwrap { overflow-x: auto; overscroll-behavior-x: contain; padding: .15rem 0 .1rem;
+                border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+#cfg .aidwrap svg { display: block; }
+#cfg .actions { display: flex; align-items: center; gap: .5rem; margin-top: .15rem; }
+#cfg .actions .grow { flex: 1 1 auto; }
+.btn.primary { background: var(--ring); color: #fff; border-color: transparent; }
+.btn.primary:hover { background: color-mix(in srgb, var(--ring) 85%, #000); }
+
 /* A hairline that runs while something is being read: no claim about how
    long it will take, just that the page is on its way. */
 #progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden;
@@ -467,6 +510,12 @@ body.swap #main { order: 2; }
             <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
         </svg>
     </button>
+    <button class="icon-btn" id="settings" title="screen size (100% = real size)" aria-label="screen size and zoom calibration">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.3 9v.04A1.7 1.7 0 0 0 20.86 10H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+        </svg>
+    </button>
     <div id="progress"></div>
 </header>
 
@@ -526,6 +575,36 @@ body.swap #main { order: 2; }
 </div>
 
 <div id="error" role="alert"><span id="errortext"></span><button id="errorclose" aria-label="dismiss">×</button></div>
+
+<dialog id="cfg" aria-labelledby="cfgtitle">
+<form id="cfgform" method="dialog" autocomplete="off">
+    <h2 id="cfgtitle">Screen</h2>
+    <p class="note">At 100% a page should be its real size on the glass. A browser reports
+       pixels and a ratio, never an inch — so describe this panel once. <b>Hold a bank card
+       against the card below and a ruler against the ruler</b>: when they match, 100% is 1:1.
+       <span id="cfgauto"></span></p>
+    <div class="grid">
+        <label><span>Panel</span><input id="cfgw" type="number" min="1" step="1" inputmode="numeric" aria-label="panel width in pixels"><span>px</span></label>
+        <label><span>×</span><input id="cfgh" type="number" min="1" step="1" inputmode="numeric" aria-label="panel height in pixels"><span>px</span></label>
+    </div>
+    <div class="grid">
+        <label><span>Physical</span><input id="cfgmmw" type="number" min="1" step="0.1" inputmode="decimal" aria-label="panel width in millimetres"><span>mm</span></label>
+        <label><span>×</span><input id="cfgmmh" type="number" min="1" step="0.1" inputmode="decimal" aria-label="panel height in millimetres"><span>mm</span></label>
+    </div>
+    <div class="grid">
+        <label><span>…or</span><input id="cfgppi" type="number" min="20" step="0.1" inputmode="decimal" aria-label="pixels per inch"><span>ppi</span></label>
+        <label><span></span><button type="button" class="step" id="cfgdown" title="smaller ppi by 1%">−</button><button type="button" class="step" id="cfgup" title="larger ppi by 1%">+</button></label>
+    </div>
+    <div class="derived" id="cfgderived"></div>
+    <div class="aidwrap" id="cfgawrap"><div id="cfgcard"></div><div id="cfgruler"></div></div>
+    <div class="actions">
+        <button type="button" class="btn" id="cfgreset">Use 96 ppi</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" id="cfgcancel">Cancel</button>
+        <button type="submit" class="btn primary" id="cfgapply">Apply</button>
+    </div>
+</form>
+</dialog>
 
 <script type="module">
 import { keyFromFragment } from './seal.js';
@@ -758,7 +837,7 @@ async function show(i) {
 // neighbours around. Only the pages near the reader are in the DOM; the rest
 // are their slots' worth of space, waiting. Reading is scrolling.
 
-const PROVISIONAL = [612, 792];   // letter, until a page says otherwise
+const PROVISIONAL = () => [8.5 * cssPPI(), 11 * cssPPI()];   // letter, until a page says otherwise
 /** `?layout=1`: say what each pass was drawn at, and at what CSS size it lands.
  *  The two are the difference between a sharp page and an upscaled one. */
 const LAYOUT_LOG = new URLSearchParams(location.search).has("layout");
@@ -767,7 +846,7 @@ const KEEP = 2;                   // pages either side of the reader kept render
 
 /** Natural size of page `k`, in CSS px. */
 function naturalSize(k) {
-    return state.sizes.get(k) || state.size || PROVISIONAL;
+    return state.sizes.get(k) || state.size || PROVISIONAL();
 }
 
 /** Lay the column out at the current zoom: every slot's top, width and height,
@@ -1033,12 +1112,68 @@ function updateChrome() {
 
 // --- size and zoom -------------------------------------------------------
 
+/* What an inch is worth here.
+ *
+ * A page's own size arrives in millimetres and points; "100%" is a promise
+ * that it lands on the glass at that size — 21 cm across when the page is
+ * 21 cm across. The CSS reference pixel is 1/96 in, which is a definition and
+ * not a measurement: on a 4K 14" panel it is 61% of true size. Browsers expose
+ * no density (devicePixelRatio is a ratio of pixels, not an inch), so the
+ * panel has to be described once — its pixels and its millimetres, or the same
+ * divided out as ppi — and that is the "Screen" dialog. Nothing described, and
+ * 96 stands: the honest reading of "actual size" for a page that knows only
+ * millimetres. */
+const SCREEN_KEY = "pdf-viewer-screen";
+let CAL = (() => {
+    try {
+        const j = JSON.parse(localStorage.getItem(SCREEN_KEY) || "null");
+        if (j && Array.isArray(j.px) && Array.isArray(j.mm)) {
+            const px = j.px.map(Number), mm = j.mm.map(Number);
+            if (px[0] > 0 && px[1] > 0 && mm[0] > 0 && mm[1] > 0) return { px, mm };
+        }
+    } catch {}
+    return null;
+})();
+
+/** Physical pixels per inch of the panel: the two axes averaged, because a
+ *  quoted size is rounded and neither axis is truer than the other (3840 px
+ *  over 301 mm is 324.0, 2400 over 188 mm is 324.3). */
+function panelPPI() {
+    if (!CAL) return 0;
+    const a = CAL.px[0] / (CAL.mm[0] / 25.4), b = CAL.px[1] / (CAL.mm[1] / 25.4);
+    return Math.sqrt(a * b);
+}
+
+// `?ppi=324`: the same description in the address bar, for one page load and
+// not remembered — a link to a viewer that is 1:1, or a quick check before
+// the dialog is filled in.
+{
+    const q = parseFloat(new URLSearchParams(location.search).get("ppi"));
+    if (Number.isFinite(q) && q > 20 && q < 2000) {
+        const dpr = window.devicePixelRatio || 1;
+        const s = window.screen || {};
+        const w = Math.round((s.width || 1920) * dpr), h = Math.round((s.height || 1080) * dpr);
+        CAL = { px: [w, h], mm: [w / q * 25.4, h / q * 25.4] };
+    }
+}
+
+/** CSS px to the inch: what a page's millimetres are worth on this screen.
+ *  It moves when the panel does (a window dragged to another display, a
+ *  browser zoom changes the ratio, not the glass). */
+function cssPPI() {
+    const ppi = panelPPI();
+    const v = ppi > 0 ? ppi / panelScale() : 96;
+    globalThis.PDF_CSS_PPI = v;    // `gpu.js` draws in device px per point
+    return v;
+}
+
 /** The SVG carries its real physical size (`width="215.9mm"`); CSS px is what
- *  the screen wants, so convert. pt/mm/cm/in all land in CSS px exactly. */
+ *  the screen wants, so convert, at the calibrated inch. */
 function px(value) {
     const m = /^\s*(-?[\d.]+)\s*(px|pt|mm|cm|in|pc)?\s*$/.exec(value || "");
     if (!m) return 0;
-    const per = { px: 1, pt: 96 / 72, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96 }[m[2] || "px"];
+    const dpi = cssPPI();
+    const per = { px: 1, pt: dpi / 72, pc: dpi / 6, mm: dpi / 25.4, cm: dpi / 2.54, in: dpi }[m[2] || "px"];
     return parseFloat(m[1]) * per;
 }
 
@@ -1064,13 +1199,14 @@ function panelScale() {
  *
  *  "auto" is the opening zoom: the page at the width of the container, but
  *  never enlarged past 100% — the page's own physical size, since its SVG
- *  carries millimetres and 96 CSS px is an inch (the CSS reference pixel is
- *  defined as 1/96 in; no browser reports a panel's real pixels-per-inch, so
- *  this is the honest reading of "actual size"). Which of the two wins is left
+ *  "auto" is the opening zoom: the page at the width of the container, but
+ *  never enlarged past 100% — the page's own physical size, as far as the
+ *  Screen dialog has been told what that is (96 CSS px to the inch until it
+ *  has). Which of the two wins is left
  *  to the screen: a phone fits a fraction of a page, a desktop has room to
  *  spare and stretching the page to it would only make the type soft. */
 function fit() {
-    const [w, h] = state.size || PROVISIONAL;
+    const [w, h] = state.size || PROVISIONAL();
     const pad = window.matchMedia("(max-width: 720px)").matches ? 16 : 28;
     const availW = Math.max(120, stage.clientWidth - 2 * pad);
     const availH = Math.max(120, stage.clientHeight - 2 * pad - (document.body.classList.contains("ready") ? 40 : 0));
@@ -1082,7 +1218,8 @@ function fit() {
     setZoom(z);
 }
 
-/** Put a zoom in force: every slot moves, the reader stays where they were. */
+/** Put a zoom in force: every slot moves, the reader stays where they were.
+ *  `z` is a fraction of the page's real size, so 1 is 100% on the glass. */
 function setZoom(z) {
     const keep = progressInPage();
     const was = state.z;
@@ -1122,6 +1259,179 @@ function zoomCycle() {
     fit();
 }
 
+// --- the screen dialog ---------------------------------------------------
+//
+// The panel, described once: its pixels and its millimetres, or the same
+// divided out as ppi. The two ways are kept in step, and `devicePixelRatio`
+// divides pixels by CSS px — so the same description stays right when Windows
+// scaling or a browser zoom changes the ratio.
+//
+// The card and the ruler are the check: drawn at the size the fields claim,
+// held against the real ones, they say whether the answer is right. Nothing
+// on a screen can be measured by asking the browser.
+
+let laidOutAt = cssPPI();
+
+const cfg = $("cfg"), cfgW = $("cfgw"), cfgH = $("cfgh"),
+      cfgMMW = $("cfgmmw"), cfgMMH = $("cfgmmh"), cfgPPI = $("cfgppi");
+const val = (el) => { const v = parseFloat(el.value); return Number.isFinite(v) && v > 0 ? v : 0; };
+const r1 = (v) => String(Math.round(v * 10) / 10);
+
+/** The panel as the browser reports it, in device px (`screen` is CSS px, the
+ *  ratio turns them into the pixels the panel has). */
+function browserPanel() {
+    const dpr = window.devicePixelRatio || 1;
+    const s = window.screen || {};
+    return [Math.round((s.width || 0) * dpr), Math.round((s.height || 0) * dpr)];
+}
+
+/** The ppi the fields describe right now, 0 if they do not. */
+function draftPPI() {
+    const d = val(cfgPPI);
+    if (d) return d;
+    const pw = val(cfgW), ph = val(cfgH), mw = val(cfgMMW), mh = val(cfgMMH);
+    if (pw && ph && mw && mh) return Math.sqrt((pw / (mw / 25.4)) * (ph / (mh / 25.4)));
+    return 0;
+}
+
+/** The bank card and the ruler, at the size the fields claim. The margin on
+ *  the left is so the "0" tick has room and the far end of the ruler is not
+ *  cut off by its own label. */
+function drawAid(dpi) {
+    const s = dpi / 25.4;                                  // CSS px per mm
+    const cw = 85.6 * s, ch = 53.98 * s;                   // ISO/IEC 7810 ID-1
+    const rule = 100 * s, rh = 26, pad = 8, tail = 26;
+    const box = Math.ceil(Math.max(cw, rule) + pad + tail);
+    const card = `<svg width="${box}" height="${Math.ceil(ch) + 18}" aria-label="bank card at the entered scale">
+      <rect x="${pad + .5}" y=".5" width="${(cw - 1).toFixed(2)}" height="${(ch - 1).toFixed(2)}" rx="${(3.2 * s).toFixed(2)}"
+            fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
+      <text x="${pad}" y="${(ch + 13).toFixed(1)}" font-size="10" fill="currentColor" opacity=".55">bank card · 85.60 × 53.98 mm</text>
+    </svg>`;
+    let t = "";
+    for (let mm = 0; mm <= 100; mm++) {
+        const x = pad + mm * s;
+        const h = mm % 10 === 0 ? 10 : mm % 5 === 0 ? 6 : 3.5;
+        t += `<line x1="${x.toFixed(2)}" y1=".5" x2="${x.toFixed(2)}" y2="${(h + .5).toFixed(2)}" stroke="currentColor" stroke-width="1" opacity=".7"/>`;
+        if (mm % 10 === 0) t += `<text x="${x.toFixed(2)}" y="${rh - 2}" font-size="9" text-anchor="middle" fill="currentColor" opacity=".55">${mm / 10}</text>`;
+    }
+    const ruler = `<svg width="${box}" height="${rh + 4}" aria-label="centimetre ruler at the entered scale">
+      <line x1="${pad}" y1=".5" x2="${(pad + rule).toFixed(2)}" y2=".5" stroke="currentColor" stroke-width="1" opacity=".55"/>${t}
+      <text x="${(pad + rule + 9).toFixed(1)}" y="${rh - 2}" font-size="9" fill="currentColor" opacity=".55">cm</text>
+    </svg>`;
+    $("cfgcard").innerHTML = card;
+    $("cfgruler").innerHTML = ruler;
+}
+
+function cfgDerived() {
+    const d = draftPPI();
+    const out = $("cfgderived");
+    if (!d) {
+        out.textContent = "Enter the panel's pixels and either its size in millimetres or its ppi.";
+        drawAid(96);
+        return;
+    }
+    const ratio = panelScale();
+    const css = d / ratio;                    // CSS px to the inch, at this ratio
+    out.textContent = `${r1(d)} ppi · 1 CSS px = ${(25.4 / css).toFixed(3)} mm · ` +
+        `A4 is ${Math.round(210 * css / 25.4)} px across at 100% (${Math.round(210 * css / 25.4 * ratio)} device px)`;
+    drawAid(css);
+}
+
+/** Fields that follow each other: ppi and millimetres are the same statement,
+ *  so whichever one is edited, the other is rewritten. */
+function ppiOfPixelsAndMM() {
+    const pw = val(cfgW), ph = val(cfgH), mw = val(cfgMMW), mh = val(cfgMMH);
+    return pw && ph && mw && mh ? Math.sqrt((pw / (mw / 25.4)) * (ph / (mh / 25.4))) : 0;
+}
+function mmFromPPI() {
+    const d = val(cfgPPI), pw = val(cfgW), ph = val(cfgH);
+    if (d && pw && ph) {
+        cfgMMW.value = r1(pw / d * 25.4);
+        cfgMMH.value = r1(ph / d * 25.4);
+    }
+}
+function cfgFromPPI() { mmFromPPI(); cfgDerived(); }
+function cfgFromMM() {
+    const d = ppiOfPixelsAndMM();
+    if (d) cfgPPI.value = r1(d);
+    cfgDerived();
+}
+function cfgFromPixels() {
+    if (val(cfgPPI)) mmFromPPI();
+    else cfgFromMM();
+    cfgDerived();
+}
+
+cfgW.oninput = cfgH.oninput = cfgFromPixels;
+cfgMMW.oninput = cfgMMH.oninput = cfgFromMM;
+cfgPPI.oninput = cfgFromPPI;
+$("cfgup").onclick = () => { const d = draftPPI() * 1.01; if (d) { cfgPPI.value = r1(d); cfgFromPPI(); } };
+$("cfgdown").onclick = () => { const d = draftPPI() / 1.01; if (d) { cfgPPI.value = r1(d); cfgFromPPI(); } };
+
+$("settings").onclick = () => {
+    const [bw, bh] = browserPanel();
+    cfgW.value = CAL ? CAL.px[0] : bw;
+    cfgH.value = CAL ? CAL.px[1] : bh;
+    cfgMMW.value = CAL ? r1(CAL.mm[0]) : "";
+    cfgMMH.value = CAL ? r1(CAL.mm[1]) : "";
+    cfgPPI.value = CAL ? r1(panelPPI()) : "";
+    $("cfgauto").textContent = bw && bh
+        ? `This browser reports ${bw} × ${bh} px at a ratio of ${Math.round(panelScale() * 100) / 100}. `
+        : "";
+    cfgDerived();
+    $("cfgawrap").scrollLeft = 0;
+    cfg.showModal();
+    cfgW.focus();
+    cfgW.select();
+};
+
+$("cfgform").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const pw = Math.round(val(cfgW)), ph = Math.round(val(cfgH)), d = draftPPI();
+    if (pw > 0 && ph > 0 && d > 0) {
+        CAL = { px: [pw, ph], mm: [Math.round(pw / d * 25.4 * 100) / 100, Math.round(ph / d * 25.4 * 100) / 100] };
+        try { localStorage.setItem(SCREEN_KEY, JSON.stringify(CAL)); } catch {}
+    } else {
+        CAL = null;
+        try { localStorage.removeItem(SCREEN_KEY); } catch {}
+    }
+    cfg.close();
+    recalibrate();
+});
+$("cfgcancel").onclick = () => cfg.close();
+$("cfgreset").onclick = () => {
+    CAL = null;
+    try { localStorage.removeItem(SCREEN_KEY); } catch {}
+    cfg.close();
+    recalibrate();
+};
+
+/** The description changed under a laid-out column: sizes were CSS px at the
+ *  old inch and are CSS px at the new one, so scale them and lay out again. */
+function recalibrate() {
+    const now = cssPPI();
+    if (Math.abs(now - laidOutAt) > 1e-9) {
+        const f = now / laidOutAt;
+        laidOutAt = now;
+        const scaled = new Map();
+        const at = (s) => {
+            if (!scaled.has(s)) scaled.set(s, [s[0] * f, s[1] * f]);
+            return scaled.get(s);
+        };
+        if (state.size) state.size = at(state.size);
+        for (const [k, s] of state.sizes) state.sizes.set(k, at(s));
+    }
+    if (!state.pages) return;
+    if (typeof state.zoom === "number") {
+        const keep = progressInPage();
+        relayout();
+        restoreProgress(keep);
+        if (state.doc && state.doc.ink) redrawMounted();
+    } else {
+        fit();
+    }
+}
+
 let resizeFrame = 0;
 let seenScale = panelScale();
 new ResizeObserver(() => {
@@ -1131,11 +1441,12 @@ new ResizeObserver(() => {
 
 /** The panel's pixel ratio can change under a page that is already drawn — a
  *  window dragged to another screen, a browser zoom — and a page drawn for the
- *  old one is soft. Nothing resizes when that happens, so watch it here. */
+ *  old one is soft, and a page laid out for the old inch is the wrong size.
+ *  Nothing resizes when that happens, so watch it here. */
 window.addEventListener("resize", () => {
     if (panelScale() === seenScale) return;
     seenScale = panelScale();
-    if (state.doc && state.doc.ink) redrawMounted();
+    recalibrate();
 });
 
 // --- the chrome ---------------------------------------------------------
