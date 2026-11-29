@@ -33,17 +33,16 @@
     color-scheme: light;
 }
 :root[data-theme="dark"] {
-    /* Night sky, not a black box: a blue that is plainly blue but stays behind
-       the page. The top layer is the moon's halo (cool white, very thin), the
-       bottom one the sky itself, lighter overhead, deeper towards the ground. */
-    --bg: #1a2338;
+    /* The night sky lives behind the page and nowhere else: the stage keeps the
+       moonlit blue, the chrome around it stays the neutral black it always was. */
+    --bg: #0f1115;
     --bg-glow:
         radial-gradient(72% 40% at 50% -6%, rgba(208, 224, 255, .46) 0%, rgba(152, 180, 232, .22) 30%, rgba(120, 148, 202, .07) 58%, rgba(120, 148, 202, 0) 78%),
         radial-gradient(130% 105% at 50% 0%, #27324e 0%, #1d2743 46%, #1a2440 76%, #182138 100%);
     --ink: #e8eaee;
     --muted: #9aa1ae;
     --faint: #7c8492;
-    --bar: rgba(21, 27, 45, .72);
+    --bar: rgba(22, 25, 31, .74);
     --hover: rgba(255, 255, 255, .08);
     --press: rgba(255, 255, 255, .14);
     --line: rgba(255, 255, 255, .1);
@@ -1152,6 +1151,7 @@ function relayout() {
     state.layout = { tops, hs, ws, maxW, total: Math.max(0, top - GAP) };
     pages.style.height = `${state.layout.total}px`;
     pages.style.width = `${maxW}px`;
+    syncDock();
     for (const [k, el] of state.mounted) place(k, el);
     return state.layout;
 }
@@ -1429,6 +1429,21 @@ function onScroll() {
         say(`page ${k + 1} of ${state.pages} · ${fmt(state.doc.bytes)} of ${fmt(state.length)} read`);
     }
     mountAround();
+    syncDock();
+}
+
+/** The dock is the page's, not the window's: with a panel open or a page
+ *  zoomed wider than the viewport, the middle of the window is not the middle
+ *  of the page. Centre it on the part of the column that is on screen. */
+function syncDock() {
+    const s = stage.getBoundingClientRect();
+    let cx = s.left + s.width / 2;
+    if (state.layout) {
+        const r = pages.getBoundingClientRect();
+        const left = Math.max(r.left, s.left), right = Math.min(r.right, s.right);
+        if (right > left) cx = (left + right) / 2;
+    }
+    $("dock").style.left = `${Math.round(cx)}px`;
 }
 
 /** The dock, and the address bar — which follows the reader, but not on every
@@ -1817,7 +1832,7 @@ let resizeFrame = 0;
 let seenScale = panelScale();
 new ResizeObserver(() => {
     if (resizeFrame) return;
-    resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (typeof state.zoom !== "number") fit(); });
+    resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; syncDock(); if (typeof state.zoom !== "number") fit(); });
 }).observe(stage);
 
 /** The panel's pixel ratio can change under a page that is already drawn — a
