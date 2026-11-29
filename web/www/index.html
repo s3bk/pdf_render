@@ -33,12 +33,17 @@
     color-scheme: light;
 }
 :root[data-theme="dark"] {
-    --bg: #0f1115;
-    --bg-glow: radial-gradient(90% 60% at 50% 0%, #1a1d24 0%, #0f1115 55%, #0b0d10 100%);
+    /* Night sky, not a black box: a blue that is plainly blue but stays behind
+       the page. The top layer is the moon's halo (cool white, very thin), the
+       bottom one the sky itself, lighter overhead, deeper towards the ground. */
+    --bg: #1a2338;
+    --bg-glow:
+        radial-gradient(72% 40% at 50% -6%, rgba(208, 224, 255, .46) 0%, rgba(152, 180, 232, .22) 30%, rgba(120, 148, 202, .07) 58%, rgba(120, 148, 202, 0) 78%),
+        radial-gradient(130% 105% at 50% 0%, #27324e 0%, #1d2743 46%, #1a2440 76%, #182138 100%);
     --ink: #e8eaee;
     --muted: #9aa1ae;
     --faint: #7c8492;
-    --bar: rgba(22, 25, 31, .74);
+    --bar: rgba(21, 27, 45, .72);
     --hover: rgba(255, 255, 255, .08);
     --press: rgba(255, 255, 255, .14);
     --line: rgba(255, 255, 255, .1);
