@@ -155,17 +155,12 @@ function bridge() {
                 // What the device and the canvas turned out to be, once there
                 // is a target and a configured surface to describe.
                 console.log(`gpu after page ${page + 1}: ${device.info()}`);
-                const p = device.probe();
-                if (!p) {
-                    console.log("gpu probe: no page texture to read");
-                    return size;
-                }
-                p.then((heard) => {
-                    console.log(`gpu probe page ${page + 1}: ${heard}`);
-                    // The page texture has been read and its reading said
-                    // nothing about vello: paint rectangles through it, at the
-                    // same size, and read again. First page only, so the
-                    // canvases further down keep the page they drew.
+                // Three plain rectangles through vello at the same size, then
+                // read the page again. If they land, vello paints on this
+                // device and the fault is in the scene the renderer built; if
+                // they do not, vello paints nothing here at all. First page
+                // only, so the canvases further down keep the page they drew.
+                const rect = () => {
                     if (page !== 0) return;
                     try {
                         viewer.rect_test(page, canvas, size[0], size[1]);
@@ -174,11 +169,26 @@ function bridge() {
                         if (q) {
                             q.then((rect) => console.log(`gpu probe rect: ${rect}`))
                              .catch((e) => console.log(`gpu rect probe failed: ${e && e.message ? e.message : e}`));
+                        } else {
+                            console.log("gpu rect probe: no page texture to read");
                         }
                     } catch (e) {
                         console.log(`gpu rect test failed: ${e && e.message ? e.message : e}`);
                     }
-                }).catch((e) => console.log(`gpu probe failed: ${e && e.message ? e.message : e}`));
+                };
+                const p = device.probe();
+                if (!p) {
+                    console.log("gpu probe: no page texture to read");
+                    rect();
+                    return size;
+                }
+                p.then((heard) => {
+                    console.log(`gpu probe page ${page + 1}: ${heard}`);
+                    rect();
+                }).catch((e) => {
+                    console.log(`gpu probe failed: ${e && e.message ? e.message : e}`);
+                    rect();
+                });
             }
             return size;
         },

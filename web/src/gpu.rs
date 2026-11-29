@@ -150,6 +150,12 @@ impl Gpu {
             },
         )
         .map_err(|e| format!("vello cannot use this device: {e}"))?;
+        // vello says what it cannot do through `log` and through nothing else:
+        // a page it declines to paint is silent in the console otherwise.
+        // `?gputest` only — an ordinary page should not spend the traffic.
+        if gpu_test() {
+            hear_vello();
+        }
 
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("page blit"),
@@ -528,17 +534,47 @@ impl Gpu {
 // and `demo()` tests the surface and the present on their own, with no vello
 // and no blit in the way. Neither runs in an ordinary page.
 
-/// Where `probe()` samples the page, as fractions of its width and height: the
-/// corners and the middle, so a blank page and a page drawn in one corner read
-/// differently.
-const PROBE_AT: [f32; 3] = [0.0, 0.5, 1.0];
-
-/// The bytes a `copy_texture_to_buffer` row takes for a 4-texel block: 16. The
-/// copy is asked for 256, the alignment the spec requires of a row.
-const PROBE_ROW: u32 = 256;
-
 /// The page key `demo()` uses: no page has it, and nothing releases it.
 pub const DEMO_PAGE: u32 = u32::MAX - 1;
+
+/// Whether this page asked for the GPU diagnostics (`?gputest`).
+fn gpu_test() -> bool {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .map(|s| s.contains("gputest"))
+        .unwrap_or(false)
+}
+
+/// Route `log` to the console, once: vello's own account of what it declined
+/// to paint ("Trying to paint too large image", an upload it dropped) is a
+/// `log` record and reaches nobody otherwise.
+fn hear_vello() {
+    static LOGGER: ConsoleLog = ConsoleLog;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Debug);
+        }
+    });
+}
+
+struct ConsoleLog;
+
+impl log::Log for ConsoleLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        let line = format!("{}: {}", record.target(), record.args());
+        match record.level() {
+            log::Level::Error => web_sys::console::error_1(&JsValue::from_str(&line)),
+            log::Level::Warn => web_sys::console::warn_1(&JsValue::from_str(&line)),
+            log::Level::Info => web_sys::console::info_1(&JsValue::from_str(&line)),
+            _ => web_sys::console::log_1(&JsValue::from_str(&line)),
+        }
+    }
+    fn flush(&self) {}
+}
 
 impl Gpu {
     /// What this device is and what the canvases took, in one line for the
@@ -621,86 +657,60 @@ impl Gpu {
         Ok(())
     }
 
-    /// Copy nine 4×4 blocks of the page vello last drew into a buffer, and say
-    /// when the browser has them: the promise resolves with what they hold.
+    /// Copy the whole page vello last drew into a buffer and say, when the
+    /// browser has it, how much of it is not paper and where the darkest ink
+    /// is: `413x584 ink 120431/241192 (49.9%) darkest #101010 at 210,300`.
     /// `None` before the first draw: there is no page yet.
+    ///
+    /// A fresh buffer every time, never reused: a `map_async` already in
+    /// flight cannot be cancelled, and unmapping under it made every second
+    /// reading fail with "the page could not be read back". Only `?gputest`
+    /// asks, so the few leaked buffers cost nothing.
     pub fn probe(&self) -> Option<js_sys::Promise> {
         let target = self.target.as_ref()?;
-        let (w, h) = (target.w, target.h);
-        let blocks = PROBE_AT.len() as u32 * PROBE_AT.len() as u32;
-        let buffer = probe_buffer(&self.device, (PROBE_ROW * 4 * blocks) as u64);
-        // A buffer the last reading left mapped cannot be copied into.
-        buffer.unmap();
+        let (w, h) = (target.w.max(1), target.h.max(1));
+        // A copy row must be a multiple of 256 bytes.
+        let row = (w * 4).div_ceil(256) * 256;
+        let buffer: &'static wgpu::Buffer =
+            Box::leak(Box::new(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("probe"),
+                size: (row * h) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })));
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("probe"),
             });
-        let mut i = 0u32;
-        for fy in PROBE_AT {
-            for fx in PROBE_AT {
-                let x = ((w.saturating_sub(4)) as f32 * fx) as u32;
-                let y = ((h.saturating_sub(4)) as f32 * fy) as u32;
-                encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &target.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x, y, z: 0 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyBufferInfo {
-                        buffer,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: (i * PROBE_ROW * 4) as u64,
-                            bytes_per_row: Some(PROBE_ROW),
-                            rows_per_image: Some(4),
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 4,
-                        height: 4,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                i += 1;
-            }
-        }
-        self.queue.submit(Some(encoder.finish()));
-        Some(probe_read(buffer.slice(..), buffer.slice(..), w, h))
-    }
-}
-
-/// The one probe buffer, `'static` so that its slices can go where the
-/// browser's mapping callback takes them: a `Buffer` cannot be cloned, and a
-/// slice of a local one cannot outlive the call that made it. One 9 KiB buffer
-/// for the life of the module, made only when `?gputest` asks for a reading.
-fn probe_buffer(device: &wgpu::Device, size: u64) -> &'static wgpu::Buffer {
-    thread_local! {
-        static SLOT: std::cell::RefCell<Option<&'static wgpu::Buffer>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    SLOT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if let Some(buffer) = *slot {
-            if buffer.size() == size {
-                return buffer;
-            }
-        }
-        let buffer: &'static wgpu::Buffer = Box::leak(Box::new(device.create_buffer(
-            &wgpu::BufferDescriptor {
-                label: Some("probe"),
-                size,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
             },
-        )));
-        *slot = Some(buffer);
-        buffer
-    })
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        Some(probe_read(buffer.slice(..), w, h, row))
+    }
 }
 
-/// Read a [`Gpu::probe`] copy back and say what it found:
-/// `612x792 [0,0:#ffffffff 306,0:#ffffffff …]`.
+/// Read a [`Gpu::probe`] copy back and say what it found: `612x792 ink
+/// 2031/484704 (0.4%) darkest #1a1a1a at 96,410 grid [ffffff …]`.
 ///
 /// A `Promise`, not a Rust `async fn`, on purpose: an exported `async` method
 /// keeps its receiver borrowed until it resolves, so a second draw starting
@@ -708,17 +718,17 @@ fn probe_buffer(device: &wgpu::Device, size: u64) -> &'static wgpu::Buffer {
 /// of an object". Here nothing of Rust's is borrowed while the page waits: the
 /// copy is submitted before this returns, and the promise carries the answer.
 pub fn probe_read(
-    wait: wgpu::BufferSlice<'static>,
     read: wgpu::BufferSlice<'static>,
     w: u32,
     h: u32,
+    row: u32,
 ) -> js_sys::Promise {
     js_sys::Promise::new(&mut move |resolve, reject| {
         // `Promise::new` hands the resolver to an `FnMut`, which cannot give it
         // away; a clone can be given to the map callback.
         let resolve = resolve.clone();
         let reject = reject.clone();
-        wait.map_async(wgpu::MapMode::Read, move |result| {
+        read.map_async(wgpu::MapMode::Read, move |result| {
             if result.is_err() {
                 let _ = reject.call1(&JsValue::UNDEFINED, &JsValue::from_str("the page could not be read back"));
                 return;
@@ -729,28 +739,62 @@ pub fn probe_read(
             };
             let data = guard.to_vec();
             drop(guard);
-            let _ = resolve.call1(&JsValue::UNDEFINED, &JsValue::from_str(&samples(&data, w, h)));
+            let _ = resolve.call1(&JsValue::UNDEFINED, &JsValue::from_str(&samples(&data, w, h, row)));
         });
     })
 }
 
-/// The nine blocks of a probe buffer, as `[x,y:#rrggbbaa …]`.
-fn samples(data: &[u8], w: u32, h: u32) -> String {
-    let mut out = format!("{w}x{h} [");
-    let mut i = 0usize;
-    for fy in PROBE_AT {
-        for fx in PROBE_AT {
-            let x = ((w.saturating_sub(4)) as f32 * fx) as u32;
-            let y = ((h.saturating_sub(4)) as f32 * fy) as u32;
-            let at = i * (PROBE_ROW as usize) * 4;
-            let px = data.get(at..at + 4).unwrap_or(&[0, 0, 0, 0]);
+/// What a whole page of `data` holds, as one line: how many pixels are not
+/// paper, the darkest one and where it is, and the mean colour of each third
+/// across and down — nine numbers that say whether anything was drawn at all
+/// and where, which nine sampled points could not say.
+fn samples(data: &[u8], w: u32, h: u32, row: u32) -> String {
+    let total = (w as u64) * (h as u64);
+    let mut inked = 0u64;
+    let mut darkest = (765u32, [0u8; 3], 0u32, 0u32);
+    let mut cell = [[[0u64; 3]; 3]; 3];
+    let mut celln = [[0u64; 3]; 3];
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * row + x * 4) as usize;
+            let Some(px) = data.get(at..at + 4) else { continue };
+            let (r, g, b) = (px[0] as u32, px[1] as u32, px[2] as u32);
+            if r.min(g).min(b) < 250 {
+                inked += 1;
+            }
+            let sum = r + g + b;
+            if sum < darkest.0 {
+                darkest = (sum, [px[0], px[1], px[2]], x, y);
+            }
+            let cx = (x * 3 / w.max(1)) as usize;
+            let cy = (y * 3 / h.max(1)) as usize;
+            for (c, v) in [r, g, b].into_iter().enumerate() {
+                cell[cy][cx][c] += v as u64;
+            }
+            celln[cy][cx] += 1;
+        }
+    }
+    let pct = if total == 0 {
+        0.0
+    } else {
+        inked as f64 * 100.0 / total as f64
+    };
+    let mut out = format!(
+        "{w}x{h} ink {inked}/{total} ({pct:.1}%) darkest #{:02x}{:02x}{:02x} at {},{} grid [",
+        darkest.1[0], darkest.1[1], darkest.1[2], darkest.2, darkest.3
+    );
+    for cy in 0..3 {
+        for cx in 0..3 {
+            let n = celln[cy][cx].max(1);
             out.push_str(&format!(
-                "{x},{y}:#{:02x}{:02x}{:02x}{:02x} ",
-                px[0], px[1], px[2], px[3]
+                "#{:02x}{:02x}{:02x} ",
+                (cell[cy][cx][0] / n) as u8,
+                (cell[cy][cx][1] / n) as u8,
+                (cell[cy][cx][2] / n) as u8
             ));
-            i += 1;
         }
     }
     out.push(']');
     out
 }
+
