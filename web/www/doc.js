@@ -32,16 +32,20 @@ const WHOLE_CHUNK = 2 << 20;
  *  reader is quiet. A plain object, because it crosses `postMessage`. */
 export const DEFERRED = Object.freeze({ deferred: true });
 
-/** A pass whose bytes lie this far apart — as a share of the file — is not a
- *  pass of ranges but a scattered read, and is answered by reading from the
- *  first object it wants to the end of the file in one request. */
-const SCATTER_SHARE = 0.5;
-/** …but only when it wants more than a couple of pieces: two objects at either
- *  end of the file is still two small requests, not a whole-file read. */
+/** Half the file: where "most of it", the end of it and the start of it are
+ *  measured from. A pass that wants this share of the file, or everything it
+ *  wants in this one half of it, is asking for a region and not for ranges. */
+const HALF = 0.5;
+/** …but the ends are only read when a pass wants more than a couple of pieces:
+ *  two objects at either end of the file are still two small requests, not
+ *  half of it in one. */
 const SCATTER_MIN = 3;
-/** Where "the end of the file" starts: a pass whose first byte is in the last
- *  half and whose pieces run past that is a tail read. */
-const TAIL_SHARE = 0.5;
+/** One round trip, in bytes: what over-reading a single request buys, and so
+ *  how far apart two ranges may lie and still be joined into one. Measured
+ *  from the reads as they come; these are the default and the bounds on it. */
+const RTT_BYTES_DEFAULT = 200 << 10;
+const RTT_BYTES_MIN = 8 << 10;
+const RTT_BYTES_MAX = 4 << 20;
 
 let mod = null;
 /** Two `u32` out-parameters in the module's memory, allocated once. */
@@ -215,6 +219,10 @@ export class Doc {
      *  object graph, which is wanted and not needed; a page is needed, so it
      *  is served first — see `structure`. */
     #renders = 0;
+    /** What the link looks like, from the reads already made: bytes and
+     *  milliseconds in total, and the least a read has cost on top of its own
+     *  transfer — one round trip. See `#roundTrip`. */
+    #wire = { bytes: 0, ms: 0, rtt: 0 };
 
     constructor(source) {
         this.#source = source;
@@ -558,31 +566,76 @@ export class Doc {
         this.#have = out;
     }
 
-    /** Where one pass's missing bytes lie, when asking for them piecemeal is
-     *  the wrong shape of question: `[[0, size]]` for a scattered pass,
-     *  `[[lo, size - lo]]` for one that only wants the end of the file, and
-     *  `null` when the pieces are close enough together that ranges are right.
+    /** What one pass's missing bytes should be asked for as: one request for a
+     *  region, or a request per range.
      *
-     *  The offsets are the module's own, read out of the cross-reference table
-     *  while it resolved the pass: a document whose objects are all over the
-     *  file makes for a discovery loop — a request per object and a restart of
-     *  the walk between rounds — while one whose objects sit at the end is a
-     *  single read of the end. Both answers are one request instead of several,
-     *  and the bytes in between are what the next pass would have asked for
-     *  anyway. Past `WHOLE_FILE_MAX` a front-scattered pass keeps its ranges:
-     *  a file that big is not read whole to save a round trip. */
-    #spread(missing) {
+     *  The rule the fetch simulator was run against on four links (10 MB/s at
+     *  50 ms, 5 at 200, 1 at 500, 0.1 at 500): most of the file wanted is the
+     *  file; everything wanted at one end of it is that end; otherwise it is
+     *  the ranges, joined while the gap between two of them costs less than the
+     *  round trip fetching it separately would. Fractions of the file decide
+     *  the shape, so that decision needs no idea of the link; only the joining
+     *  does, and it is measured.
+     *
+     *  A region is taken only if what it over-reads is cheaper than the round
+     *  trips it saves — `pieces` round trips at `#roundTrip` bytes each — which
+     *  keeps a two-object page near the end of a big file from pulling in half
+     *  of it on a slow link.
+     *
+     *  Returns `[[start, len], …]`, or `null` when the ranges are the answer. */
+    #shape(missing) {
         const size = this.#source.length;
-        if (!(size > 0) || size <= WHOLE_MAX || missing.length < SCATTER_MIN) return null;
-        let lo = Infinity, hi = 0;
+        if (!(size > 0) || size <= WHOLE_MAX) return null;
+        let lo = Infinity, hi = 0, want = 0;
         for (const [start, len] of missing) {
             if (start < lo) lo = start;
             if (start + len > hi) hi = start + len;
+            want += len;
         }
-        if (hi - lo < size * SCATTER_SHARE) return null;
-        if (lo >= size * TAIL_SHARE) return [[lo, size - lo]];
-        if (size <= WHOLE_FILE_MAX) return [[0, size]];
-        return null;
+        if (want >= size * HALF) return size <= WHOLE_FILE_MAX ? [[0, size]] : null;
+        const pieces = missing.length;
+        const rtt = this.#roundTrip;
+        if (pieces >= SCATTER_MIN) {
+            if (lo >= size * HALF && size - lo - want <= pieces * rtt) return [[lo, size - lo]];
+            if (hi <= size * HALF && hi - want <= pieces * rtt) return [[0, hi]];
+        }
+        return this.#join(missing);
+    }
+
+    /** The ranges, joined while the gap between two of them costs less than a
+     *  round trip: reading the gap is bytes, asking for it in a second request
+     *  is latency. */
+    #join(ranges) {
+        const gap = this.#roundTrip;
+        const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+        const out = [];
+        for (const [start, len] of sorted) {
+            const last = out[out.length - 1];
+            if (last && start <= last[0] + last[1] + gap) last[1] = start + len - last[0];
+            else out.push([start, len]);
+        }
+        return out;
+    }
+
+    /** How many bytes one round trip is worth on this link: the throughput and
+     *  the latency measured so far, or a middling link before there are any. */
+    get #roundTrip() {
+        const w = this.#wire;
+        const perMs = w.ms > 0 ? w.bytes / w.ms : 0;
+        if (!(perMs > 0) || !(w.rtt > 0)) return RTT_BYTES_DEFAULT;
+        return Math.min(RTT_BYTES_MAX, Math.max(RTT_BYTES_MIN, perMs * w.rtt));
+    }
+
+    /** What one read cost, for the link estimate: its bytes and milliseconds in
+     *  the running totals, and one round trip — what the read cost beyond its
+     *  own transfer, the least any read has shown. */
+    #timed(len, ms) {
+        const w = this.#wire;
+        w.bytes += len;
+        w.ms += ms;
+        const perMs = w.bytes / Math.max(1, w.ms);
+        const rtt = ms - len / perMs;
+        if (rtt > 0 && (w.rtt === 0 || rtt < w.rtt)) w.rtt = rtt;
     }
 
     /** Every range of one pass, in parallel. They are separate requests —
@@ -596,12 +649,14 @@ export class Doc {
         const run = async () => {
             let missing = this.#missing(ranges);
             if (!missing.length) return;
-            const spread = this.#spread(missing);
-            if (spread) missing = this.#missing(spread);
+            const shape = this.#shape(missing);
+            if (shape) missing = this.#missing(shape);
             if (cost) this.requests++;
             else this.preload.requests++;
             const bodies = await Promise.all(missing.map(async ([start, len]) => {
+                const at = performance.now();
                 const bytes = await this.#source.read(start, len);
+                this.#timed(bytes.length, performance.now() - at);
                 if (cost) this.bytes += bytes.length;
                 else this.preload.bytes += bytes.length;
                 this.#remember(start, bytes.length);

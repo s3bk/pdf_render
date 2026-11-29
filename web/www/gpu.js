@@ -17,7 +17,7 @@
 // at the top: the glue is fetched under the same build name as the module, and
 // glue from an older build does not export what this file uses.
 let init, Viewer, GpuDevice, mem_alloc, mem_free, set_clips, set_max_draws;
-import { adopt, Doc, HttpSource, parseTable } from './doc.js?v=84';
+import { adopt, Doc, HttpSource, parseTable } from './doc.js?v=86';
 import { Sealed } from './seal.js';
 
 /** A document that is already in memory: every byte of a file the reader
