@@ -542,7 +542,13 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // The GPU renderer's own module — a second `.wasm` from the same crate, built
 // with `--features webgpu`, plus the glue wasm-bindgen writes beside it. It is
 // fetched only by a browser that can use it: no WebGPU, no download.
-const GPU_WASM = await assetUrl('pdf_gpu_bg.wasm');
+//
+// `?gpu=` carries the build: a page without a manifest names the module by a
+// URL that never changes, so a browser keeps the last one it saw until the URL
+// does. Bump this when the module is replaced, and say `?gpu=<build>` in the
+// page's own query string to try another without republishing.
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '49';
+const GPU_WASM = `${await assetUrl('pdf_gpu_bg.wasm')}?v=${GPU_BUILD}`;
 const GPU = { disabled: false, module: null };
 
 /** The GPU renderer, if this browser can have one.
@@ -552,9 +558,11 @@ const GPU = { disabled: false, module: null };
 async function gpuRenderer() {
     if (GPU.disabled) throw new Error('the GPU renderer is off for this page');
     if (GPU.module) return GPU.module;
-    const gpu = await import('./gpu.js');
+    // Versioned with the module: `gpu.js` rides with `pdf_gpu_bg.wasm`, and a
+    // page that names one by an unchanging URL keeps the copy it has.
+    const gpu = await import(`./gpu.js?v=${GPU_BUILD}`);
     if (!(await gpu.usable())) throw new Error('no WebGPU adapter');
-    await gpu.start(GPU_WASM);
+    await gpu.start(GPU_WASM, GPU_BUILD);
     GPU.module = gpu;
     return gpu;
 }

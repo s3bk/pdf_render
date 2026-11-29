@@ -117,6 +117,13 @@ pub enum ClipMode {
     Inner,
     /// None of them (`?noclip`).
     None,
+    /// Every link, but as its bounding *rectangle* rather than the decoded
+    /// path (`?clips=bbox`). Paints while `All` is blank means the geometry
+    /// handed to vello is the problem; blank too means the numbers are.
+    Bbox,
+    /// One enormous rectangle (`?clips=huge`): says whether a clip *layer* at
+    /// all can be composited, whatever it is clipped by.
+    Huge,
 }
 
 static CLIP_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -133,9 +140,22 @@ pub fn set_clip_mode(mode: ClipMode) {
             ClipMode::Outer => 1,
             ClipMode::Inner => 2,
             ClipMode::None => 3,
+            ClipMode::Bbox => 4,
+            ClipMode::Huge => 5,
         },
         Ordering::Relaxed,
     );
+}
+
+pub fn clip_mode_name(mode: ClipMode) -> &'static str {
+    match mode {
+        ClipMode::All => "all",
+        ClipMode::Outer => "outer",
+        ClipMode::Inner => "inner",
+        ClipMode::None => "none",
+        ClipMode::Bbox => "bbox",
+        ClipMode::Huge => "huge",
+    }
 }
 
 /// The box `r` covers after `t`, corners transformed and re-squared: the
@@ -163,6 +183,8 @@ fn clip_mode() -> ClipMode {
         1 => ClipMode::Outer,
         2 => ClipMode::Inner,
         3 => ClipMode::None,
+        4 => ClipMode::Bbox,
+        5 => ClipMode::Huge,
         _ => ClipMode::All,
     }
 }
@@ -180,7 +202,7 @@ impl<'a> VelloBackend<'a> {
     }
     /// What went into the scene, as one line.
     pub fn stats(&self) -> String {
-        self.stats.report()
+        format!("clips={} {}", clip_mode_name(clip_mode()), self.stats.report())
     }
     /// The page's rectangle in scene pixels, as `render_page` set it.
     pub fn view_box(&self) -> RectF {
@@ -225,7 +247,8 @@ impl<'a> VelloBackend<'a> {
         };
         self.stats.clip_depth = self.stats.clip_depth.max(chain.len() as u64);
         let links: Vec<usize> = match mode {
-            ClipMode::All => chain.clone(),
+            ClipMode::All | ClipMode::Bbox => chain.clone(),
+            ClipMode::Huge => vec![outer],
             ClipMode::Outer => vec![outer],
             ClipMode::Inner => vec![*chain.last().expect("not empty")],
             ClipMode::None => return,
@@ -251,7 +274,21 @@ impl<'a> VelloBackend<'a> {
             }
             SceneStats::note(&mut self.stats.clip_ink, r);
             self.stats.clips += 1;
-            self.scene.push_clip_layer(style, Affine::IDENTITY, path);
+            match mode {
+                // The same numbers, handed over as a plain rectangle: if the
+                // page paints this way, the paths are at fault; if not, the
+                // numbers are.
+                ClipMode::Bbox => {
+                    let rect = vello::kurbo::Rect::new(bb.x0, bb.y0, bb.x1, bb.y1);
+                    self.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+                }
+                // A layer with nothing meaningful clipped: only the layer.
+                ClipMode::Huge => {
+                    let rect = vello::kurbo::Rect::new(-1.0e7, -1.0e7, 1.0e7, 1.0e7);
+                    self.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+                }
+                _ => self.scene.push_clip_layer(style, Affine::IDENTITY, path),
+            }
             self.open_clips += 1;
         }
     }

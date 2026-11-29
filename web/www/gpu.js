@@ -12,7 +12,11 @@
 // ABI's `pdf_*` functions over the module's memory) and nothing in `doc.js`
 // has to know which module it is talking to.
 
-import init, { Viewer, GpuDevice, mem_alloc, mem_free } from './pdf_gpu.js';
+// The wasm-bindgen module's exports, bound by `start` from the glue script
+// that rides with the wasm it was generated from. Loaded there, not imported
+// at the top: the glue is fetched under the same build name as the module, and
+// glue from an older build does not export what this file uses.
+let init, Viewer, GpuDevice, mem_alloc, mem_free, set_clips;
 import { adopt, Doc, HttpSource, parseTable } from './doc.js';
 import { Sealed } from './seal.js';
 
@@ -44,7 +48,14 @@ export async function usable() {
 
 /** Load the module, get the device, and give `doc.js` its adapter. Throws when
  *  either step fails — the caller then keeps the worker. */
-export async function start(wasmUrl) {
+export async function start(wasmUrl, build) {
+    const glue = await import(`./pdf_gpu.js?v=${build ?? ""}`);
+    init = glue.default;
+    Viewer = glue.Viewer;
+    GpuDevice = glue.GpuDevice;
+    mem_alloc = glue.mem_alloc;
+    mem_free = glue.mem_free;
+    set_clips = glue.set_clips;
     await init({ module_or_path: wasmUrl });
     // The device first, and on its own: making it is the only step that has to
     // wait, and doing it here keeps every `Viewer` call synchronous, so a zoom
@@ -77,6 +88,35 @@ function demoCanvas() {
         console.log("gpu demo: presented a magenta frame");
     } catch (e) {
         console.log(`gpu demo failed: ${e.message || e}`);
+    }
+}
+
+/** `?gputest=1`: draw the first page once for each way of pushing clip
+ *  chains, and read the canvas back after each. There is no WebGPU here to
+ *  try this on, so one load has to answer all of it: `all` is the page as
+ *  shipped, `bbox` hands the same numbers over as a rectangle (paints → the
+ *  decoded path is at fault, blank → the numbers are), `huge` clips by
+ *  nothing at all (blank too → a clip layer cannot be composited on this
+ *  device, whatever it is clipped by), and `none` is the control that is
+ *  known to paint. */
+async function diagClips(viewer, canvas) {
+    for (const mode of ["all", "bbox", "huge", "none"]) {
+        try {
+            set_clips(mode);
+            const size = viewer.draw(0, canvas, scale);
+            const p = device.probe();
+            const heard = p ? await p : "no page texture";
+            console.log(`gpu diag ${mode}: ${size ? size.join("x") : "no page"}; ${heard}`);
+        } catch (e) {
+            console.log(`gpu diag ${mode} failed: ${e && e.message ? e.message : e}`);
+        }
+    }
+    // Leave the page as it shipped, drawn the way it will be from now on.
+    set_clips("all");
+    try {
+        viewer.draw(0, canvas, scale);
+    } catch (e) {
+        // The lines above said why; nothing to add.
     }
 }
 
@@ -189,6 +229,9 @@ function bridge() {
                     console.log(`gpu probe failed: ${e && e.message ? e.message : e}`);
                     rect();
                 });
+                // After the probes above have settled: the same page, one
+                // clip mode at a time.
+                if (page === 0) setTimeout(() => diagClips(viewer, canvas), 3000);
             }
             return size;
         },

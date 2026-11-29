@@ -53,6 +53,31 @@ pub fn query_param(key: &str) -> Option<String> {
     None
 }
 
+/// A clip mode by the name the page's query string uses
+/// (`?clips=bbox`, `set_clips("huge")`).
+fn mode_from(name: &str) -> pdf_render::vello_backend::ClipMode {
+    use pdf_render::vello_backend::ClipMode;
+    match name.trim() {
+        "none" | "off" | "0" => ClipMode::None,
+        "outer" | "page" => ClipMode::Outer,
+        "inner" | "last" => ClipMode::Inner,
+        "bbox" | "rect" => ClipMode::Bbox,
+        "huge" => ClipMode::Huge,
+        _ => ClipMode::All,
+    }
+}
+
+/// `?gputest`: switch how clip chains are pushed, between draws, and say what
+/// it was set to. The next pass rebuilds the scene, so one page can be drawn
+/// every way in one load — which is the only way it can be done here, where
+/// there is no WebGPU to try it on.
+#[wasm_bindgen]
+pub fn set_clips(name: &str) -> String {
+    let mode = mode_from(name);
+    pdf_render::vello_backend::set_clip_mode(mode);
+    format!("clips={}", pdf_render::vello_backend::clip_mode_name(mode))
+}
+
 /// A buffer of `len` bytes in this module's memory, for the host to fill.
 ///
 /// Same contract as `pdf_buf_alloc`: hand it back with [`mem_free`] and the
@@ -153,19 +178,13 @@ impl Viewer {
         // `?noclip`: build the scene without the producers' clip stacks. They
         // are the only part of it this side writes itself, so a page that
         // paints with clips off and is blank with them on has been clipped
-        // away, not lost. `?clips=outer|inner` keeps one link of each chain,
-        // which says *which* link does it.
+        // away, not lost. `?clips=outer|inner|bbox|huge` keeps one link of
+        // each chain, or hands it over as a rectangle, which says *which* link
+        // does it and whether the numbers or the geometry are at fault.
         if crate::wasm::query_has("noclip") {
             pdf_render::vello_backend::set_clip_mode(pdf_render::vello_backend::ClipMode::None);
         } else if let Some(mode) = query_param("clips") {
-            use pdf_render::vello_backend::ClipMode;
-            let mode = match mode.as_str() {
-                "none" | "off" | "0" => ClipMode::None,
-                "outer" | "page" => ClipMode::Outer,
-                "inner" | "last" => ClipMode::Inner,
-                _ => ClipMode::All,
-            };
-            pdf_render::vello_backend::set_clip_mode(mode);
+            pdf_render::vello_backend::set_clip_mode(mode_from(&mode));
         }
         Viewer {
             doc: Doc::new(file_len),
