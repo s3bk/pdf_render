@@ -1115,6 +1115,10 @@ fn test_corpus() -> PathBuf {
     if let Some(dir) = std::env::var_os("PDF_TESTFILES") {
         return PathBuf::from(dir).join("files");
     }
+    let submodule = repo.join("../../testfiles/files");
+    if submodule.is_dir() {
+        return submodule;
+    }
     let sibling = repo.join("../../pdf-testfiles/files");
     if sibling.is_dir() {
         return sibling;
