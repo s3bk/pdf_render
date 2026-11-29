@@ -1,0 +1,3 @@
+[submodule "testfiles"]
+	path = testfiles
+	url = ../pdf-testfiles.git
