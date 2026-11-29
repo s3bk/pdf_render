@@ -630,7 +630,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '58';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '60';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the
@@ -1028,6 +1028,16 @@ async function renderPage(k, el, mine) {
         if (LAYOUT_LOG) {
             console.log(`layout page ${k}: ${out.width.toFixed(1)}x${out.height.toFixed(1)} css px, canvas ${out.canvas.width}x${out.canvas.height} device px, z ${state.z} dpr ${panelScale()}, ratio ${(out.canvas.width / (out.width * state.z)).toFixed(2)}`);
         }
+        // The same size as a length of glass, which is what "too small" means
+        // and what no other line reports: A4 wants 210.0 x 297.0 mm.
+        const ppiNow = panelPPI();
+        if (ppiNow > 0) {
+            const mmW = out.width * state.z * panelScale() / ppiNow * 25.4;
+            const mmH = out.height * state.z * panelScale() / ppiNow * 25.4;
+            document.body.dataset.glass = `${mmW.toFixed(1)}x${mmH.toFixed(1)} mm`;
+            console.log(`page ${k + 1}: ${mmW.toFixed(1)}x${mmH.toFixed(1)} mm on the glass at z ${state.z} ` +
+                `(css ${out.width.toFixed(1)}x${out.height.toFixed(1)}, canvas ${out.canvas.width}x${out.canvas.height}, ppi ${ppiNow.toFixed(0)})`);
+        }
     } else {
         el.innerHTML = out;
         if (structSel) showInk(structSel, structOp);
@@ -1154,6 +1164,11 @@ function panelPPI() {
         const s = window.screen || {};
         const w = Math.round((s.width || 1920) * dpr), h = Math.round((s.height || 1080) * dpr);
         CAL = { px: [w, h], mm: [w / q * 25.4, h / q * 25.4] };
+        // A link that says `?ppi=` and a page that then reads a different
+        // stored description is the one way "it is still the wrong size" can
+        // survive the link being right: so the link is remembered. Without
+        // this, an old Screen-dialog answer wins on the next plain load.
+        try { localStorage.setItem(SCREEN_KEY, JSON.stringify(CAL)); } catch {}
     }
 }
 
@@ -1271,6 +1286,27 @@ function zoomCycle() {
 // on a screen can be measured by asking the browser.
 
 let laidOutAt = cssPPI();
+
+/** The panel as this load understands it, said once: "the page is the wrong
+ *  size" is always one of these numbers — the ratio the browser reports, the
+ *  ppi that was described, and the inch those two divide out to. Nothing here
+ *  is inferred from a rendered page, so it is the answer even when the page is
+ *  not. */
+function calLine() {
+    const dpr = panelScale(), ppi = panelPPI(), inch = cssPPI();
+    const q = new URLSearchParams(location.search);
+    const s = window.screen || {};
+    const from = q.has("ppi") ? `?ppi=${q.get("ppi")}` : CAL ? "screen dialog" : "nothing (96)";
+    const across = 210 / 25.4 * inch, down = 297 / 25.4 * inch;
+    const rr = (v) => String(Math.round(v * 10) / 10);
+    const panel = CAL ? `${CAL.px[0]}x${CAL.px[1]} px / ${rr(CAL.mm[0])}x${rr(CAL.mm[1])} mm` : "(not described)";
+    const glass = ppi > 0 ? `${(across * dpr / ppi * 25.4).toFixed(1)} mm across on the glass` : "no glass size";
+    return `cal: dpr ${dpr}, screen ${s.width}x${s.height} css, panel ${panel}, ` +
+        `ppi ${ppi > 0 ? ppi.toFixed(2) : "—"} from ${from}, ${inch.toFixed(2)} css px per inch, ` +
+        `A4 = ${across.toFixed(1)}x${down.toFixed(1)} css px = ${glass}`;
+}
+document.body.dataset.cal = calLine();
+console.log(document.body.dataset.cal);
 
 const cfg = $("cfg"), cfgW = $("cfgw"), cfgH = $("cfgh"),
       cfgMMW = $("cfgmmw"), cfgMMH = $("cfgmmh"), cfgPPI = $("cfgppi");
