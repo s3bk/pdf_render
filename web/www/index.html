@@ -501,7 +501,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // The GPU renderer's own module — a second `.wasm` from the same crate, built
 // with `--features webgpu`, plus the glue wasm-bindgen writes beside it. It is
 // fetched only by a browser that can use it: no WebGPU, no download.
-const GPU_WASM = await assetUrl('pdf_gpu.wasm');
+const GPU_WASM = await assetUrl('pdf_gpu_bg.wasm');
 const GPU = { disabled: false, module: null };
 
 /** The GPU renderer, if this browser can have one.
