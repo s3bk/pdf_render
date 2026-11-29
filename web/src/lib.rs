@@ -157,6 +157,11 @@ pub struct Doc {
     /// Whether `scene_render` has been given the bundle yet.
     #[cfg(feature = "webgpu")]
     scene_fonts: bool,
+    /// What the last scene pass put into its scene: ink box, clip box and
+    /// counts, as `VelloBackend::stats` words it. Taken by the host, so a
+    /// blank page can be located without a log line per draw call.
+    #[cfg(feature = "webgpu")]
+    scene_stats: Option<String>,
 }
 
 impl Doc {
@@ -182,7 +187,16 @@ impl Doc {
             fonts: None,
             #[cfg(feature = "webgpu")]
             scene_fonts: false,
+            #[cfg(feature = "webgpu")]
+            scene_stats: None,
         }
+    }
+
+    /// What the last scene pass put into its scene, once: `Some` only after a
+    /// pass that built one.
+    #[cfg(feature = "webgpu")]
+    pub fn take_scene_stats(&mut self) -> Option<String> {
+        self.scene_stats.take()
     }
 
     /// Store bytes that arrived for `offset`.
@@ -460,6 +474,7 @@ impl Doc {
         let Doc {
             cache,
             scene_render,
+            scene_stats,
             ..
         } = self;
         let (reader, log) = LazyReader::new(cache);
@@ -487,6 +502,7 @@ impl Doc {
             let zoom = Transform2F::row_major(scale, 0.0, 0.0, 0.0, scale, 0.0);
             render_page(&mut backend, &resolver, &page_obj, zoom).map_err(|e| e.to_string())?;
             let view_box = backend.view_box();
+            *scene_stats = Some(format!("page {page} at {scale}x: {}", backend.stats()));
             let (w, h) = (view_box.width(), view_box.height());
             Ok(Passed::Scene(
                 backend.finish(),

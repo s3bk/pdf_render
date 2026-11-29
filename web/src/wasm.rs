@@ -29,6 +29,14 @@ use web_sys::HtmlCanvasElement;
 use crate::gpu::Gpu;
 use crate::{Doc, Ready};
 
+/// Whether the page's query string carries `flag` (`?gputest`, `?noclip`).
+pub fn query_has(flag: &str) -> bool {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .map(|s| s.contains(flag))
+        .unwrap_or(false)
+}
+
 /// A buffer of `len` bytes in this module's memory, for the host to fill.
 ///
 /// Same contract as `pdf_buf_alloc`: hand it back with [`mem_free`] and the
@@ -126,6 +134,13 @@ impl GpuDevice {
 impl Viewer {
     #[wasm_bindgen(constructor)]
     pub fn new(file_len: u32) -> Viewer {
+        // `?noclip`: build the scene without the producers' clip stacks. They
+        // are the only part of it this side writes itself, so a page that
+        // paints with clips off and is blank with them on has been clipped
+        // away, not lost.
+        if crate::wasm::query_has("noclip") {
+            pdf_render::vello_backend::set_clip_layers(false);
+        }
         Viewer {
             doc: Doc::new(file_len),
             gpu: None,
@@ -236,13 +251,21 @@ impl Viewer {
     /// The scene and pixel size of `page`, from the pass the host settled, or
     /// from one more pass when that one has been overtaken.
     fn scene(&mut self, page: u32, scale: f32) -> Option<(vello::Scene, u32, u32)> {
-        if let Some(taken) = self.doc.take_scene(page) {
-            return Some(taken);
+        let out = if let Some(taken) = self.doc.take_scene(page) {
+            Some(taken)
+        } else {
+            match self.doc.prepare_scene(page, scale) {
+                Ready::Page => self.doc.take_scene(page),
+                _ => None,
+            }
+        };
+        // One line per scene built, not per draw call: where the ink went.
+        if out.is_some() && query_has("gputest") {
+            if let Some(stats) = self.doc.take_scene_stats() {
+                web_sys::console::log_1(&JsValue::from_str(&format!("gpu scene {stats}")));
+            }
         }
-        match self.doc.prepare_scene(page, scale) {
-            Ready::Page => self.doc.take_scene(page),
-            _ => None,
-        }
+        out
     }
 
     /// `?gputest=1`: draw three plain rectangles through vello instead of a

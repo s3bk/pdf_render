@@ -10,7 +10,7 @@ use pathfinder_content::{
 };
 use pathfinder_geometry::{rect::RectF, transform2d::Transform2F, vector::Vector2F};
 use vello::{
-    Scene, kurbo::{Affine, BezPath, Cap, Stroke}, peniko::{BlendMode, Blob, BrushRef, Color, Fill, ImageBrush, ImageData, Mix, color::AlphaColor}
+    Scene, kurbo::{Affine, BezPath, Cap, Shape, Stroke}, peniko::{BlendMode, Blob, BrushRef, Color, Fill, ImageBrush, ImageData, Mix, color::AlphaColor}
 };
 
 use crate::peniko_paint::{paint_transform, to_peniko_gradient};
@@ -26,6 +26,100 @@ pub struct VelloBackend<'a> {
     /// pixels. Whoever rasterises the scene needs it: a vello scene carries no
     /// size of its own, and the page is drawn at the origin.
     view_box: RectF,
+    /// What was put into the scene, in scene pixels: the box every drawn
+    /// shape covers, the box every clip covers, how many of each, and how many
+    /// draws carry no paint at all. A scene that rasterises blank is one of
+    /// "nothing was drawn", "it was drawn elsewhere", "it was drawn
+    /// invisibly" or "it was clipped away", and this says which without a
+    /// line of logging per draw call.
+    stats: SceneStats,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SceneStats {
+    pub draws: u64,
+    pub invisible: u64,
+    pub images: u64,
+    pub ink: Option<(Vector2F, Vector2F)>,
+    pub clips: u64,
+    pub clip_ink: Option<(Vector2F, Vector2F)>,
+}
+
+impl SceneStats {
+    fn note(slot: &mut Option<(Vector2F, Vector2F)>, r: RectF) {
+        let (lo, hi) = (r.origin(), r.lower_right());
+        if !(lo.x().is_finite()
+            && lo.y().is_finite()
+            && hi.x().is_finite()
+            && hi.y().is_finite())
+        {
+            return;
+        }
+        match slot {
+            Some((a, b)) => {
+                *a = Vector2F::new(a.x().min(lo.x()), a.y().min(lo.y()));
+                *b = Vector2F::new(b.x().max(hi.x()), b.y().max(hi.y()));
+            }
+            None => *slot = Some((lo, hi)),
+        }
+    }
+    fn box_str(b: &Option<(Vector2F, Vector2F)>) -> String {
+        match b {
+            Some((lo, hi)) => format!(
+                "x {:.1}..{:.1} y {:.1}..{:.1}",
+                lo.x(),
+                hi.x(),
+                lo.y(),
+                hi.y()
+            ),
+            None => "nowhere".into(),
+        }
+    }
+    pub fn report(&self) -> String {
+        format!(
+            "{} draw(s) ({} with no paint, {} image), ink {}, {} clip(s), clips {}",
+            self.draws,
+            self.invisible,
+            self.images,
+            Self::box_str(&self.ink),
+            self.clips,
+            Self::box_str(&self.clip_ink),
+        )
+    }
+}
+
+/// Draw with the producers' clip stacks ignored (`?noclip` on the web page).
+/// The clips are the one part of the scene that is ours rather than
+/// `render_page`'s, so this is what says whether they are what empties the
+/// page.
+static CLIP_LAYERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_clip_layers(on: bool) {
+    CLIP_LAYERS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The box `r` covers after `t`, corners transformed and re-squared: the
+/// scene draws in transformed coordinates, and this is where a shape lands.
+fn transform_box(t: Transform2F, r: RectF) -> RectF {
+    let (mut lo, mut hi) = (
+        Vector2F::new(f32::INFINITY, f32::INFINITY),
+        Vector2F::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
+    );
+    for c in [
+        r.origin(),
+        r.upper_right(),
+        r.lower_right(),
+        r.lower_left(),
+    ] {
+        let q = t * c;
+        lo = Vector2F::new(lo.x().min(q.x()), lo.y().min(q.y()));
+        hi = Vector2F::new(hi.x().max(q.x()), hi.y().max(q.y()));
+    }
+    RectF::new(lo, hi)
+}
+
+fn clip_layers_on() -> bool {
+    CLIP_LAYERS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl<'a> VelloBackend<'a> {
@@ -36,7 +130,12 @@ impl<'a> VelloBackend<'a> {
             cache,
             open_clips: 0,
             view_box: RectF::default(),
+            stats: SceneStats::default(),
         }
+    }
+    /// What went into the scene, as one line.
+    pub fn stats(&self) -> String {
+        self.stats.report()
     }
     /// The page's rectangle in scene pixels, as `render_page` set it.
     pub fn view_box(&self) -> RectF {
@@ -71,12 +170,24 @@ impl<'a> VelloBackend<'a> {
     /// sheet — win, and paint a shading across the whole page.
     fn set_clip_path(&mut self, clip_path: Option<usize>) {
         self.pop_clips();
+        if !clip_layers_on() {
+            return;
+        }
         for id in self.clip_chain(clip_path) {
             let (path, fill_rule, _) = &self.clip_paths[id];
             let style = match fill_rule {
                 FillRule::EvenOdd => Fill::EvenOdd,
                 FillRule::Winding => Fill::NonZero,
             };
+            let bb = path.bounding_box();
+            SceneStats::note(
+                &mut self.stats.clip_ink,
+                RectF::new(
+                    Vector2F::new(bb.x0 as f32, bb.y0 as f32),
+                    Vector2F::new(bb.x1 as f32, bb.y1 as f32),
+                ),
+            );
+            self.stats.clips += 1;
             self.scene.push_clip_layer(style, Affine::IDENTITY, path);
             self.open_clips += 1;
         }
@@ -88,6 +199,16 @@ impl<'a> VelloBackend<'a> {
 
     fn do_draw_image(&mut self, brush: &ImageBrush, transform: Transform2F, clip: Option<<VelloBackend<'_> as Backend>::ClipPathId>) {
         self.set_clip_path(clip);
+
+        self.stats.draws += 1;
+        self.stats.images += 1;
+        SceneStats::note(
+            &mut self.stats.ink,
+            transform_box(
+                transform,
+                RectF::new(Vector2F::new(0.0, 0.0), Vector2F::new(1.0, 1.0)),
+            ),
+        );
 
         let im_tr = transform
             * Transform2F::from_scale(Vector2F::new(1.0 / (brush.image.width as f32), -1.0 / (brush.image.height as f32)))
@@ -224,6 +345,16 @@ impl<'a> Backend for VelloBackend<'a> {
         clip: Option<Self::ClipPathId>,
     ) {
         self.set_clip_path(clip);
+
+        // What this call puts on the page, in scene pixels (see `stats`).
+        self.stats.draws += 1;
+        if mode.fill().map(|f| f.alpha) .or_else(|| mode.stroke().map(|(p, _)| p.alpha)).unwrap_or(0.0) <= 0.0 {
+            self.stats.invisible += 1;
+        }
+        SceneStats::note(
+            &mut self.stats.ink,
+            transform_box(transform, outline.bounds()),
+        );
 
         let transform = transform_to_affine(transform);
         if let Some(fill) = mode.fill() {

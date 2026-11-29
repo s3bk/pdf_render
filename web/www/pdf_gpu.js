@@ -520,9 +520,6 @@ function __wbg_get_imports() {
             const ret = arg0.info;
             return ret;
         },
-        __wbg_info_ef9e889444913d2f: function(arg0) {
-            console.info(arg0);
-        },
         __wbg_instanceof_GpuOutOfMemoryError_72d4f143d9ec20cb: function(arg0) {
             let result;
             try {

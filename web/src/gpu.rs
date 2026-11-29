@@ -548,12 +548,17 @@ fn gpu_test() -> bool {
 /// Route `log` to the console, once: vello's own account of what it declined
 /// to paint ("Trying to paint too large image", an upload it dropped) is a
 /// `log` record and reaches nobody otherwise.
+///
+/// Warnings and errors only. The `pdf` and `pdf_render` crates trace every
+/// operator they interpret at debug level, and turning that on filled the
+/// console with a line per draw call; what is wanted from `log` here is
+/// vello's complaints, not a transcript.
 fn hear_vello() {
     static LOGGER: ConsoleLog = ConsoleLog;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         if log::set_logger(&LOGGER).is_ok() {
-            log::set_max_level(log::LevelFilter::Debug);
+            log::set_max_level(log::LevelFilter::Warn);
         }
     });
 }
@@ -561,16 +566,19 @@ fn hear_vello() {
 struct ConsoleLog;
 
 impl log::Log for ConsoleLog {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
     }
     fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         let line = format!("{}: {}", record.target(), record.args());
         match record.level() {
             log::Level::Error => web_sys::console::error_1(&JsValue::from_str(&line)),
             log::Level::Warn => web_sys::console::warn_1(&JsValue::from_str(&line)),
             log::Level::Info => web_sys::console::info_1(&JsValue::from_str(&line)),
-            _ => web_sys::console::log_1(&JsValue::from_str(&line)),
+            _ => {}
         }
     }
     fn flush(&self) {}
