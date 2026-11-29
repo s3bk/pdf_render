@@ -152,7 +152,16 @@ function bridge() {
         pdf_page_draw: (viewer, page, canvas) => {
             const size = viewer.draw(page, canvas, scale);
             if (GPUTEST && size) {
-                device.probe().then((p) => console.log(`gpu probe page ${page + 1}: ${p}`));
+                // What the device and the canvas turned out to be, once there
+                // is a target and a configured surface to describe.
+                console.log(`gpu after page ${page + 1}: ${device.info()}`);
+                const p = device.probe();
+                if (p) {
+                    p.then((heard) => console.log(`gpu probe page ${page + 1}: ${heard}`))
+                     .catch((e) => console.log(`gpu probe failed: ${e && e.message ? e.message : e}`));
+                } else {
+                    console.log("gpu probe: no page texture to read");
+                }
             }
             return size;
         },

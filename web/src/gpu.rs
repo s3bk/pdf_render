@@ -388,7 +388,12 @@ impl Gpu {
             dimension: wgpu::TextureDimension::D2,
             // vello's output format, whatever the canvas's surface takes.
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            // COPY_SRC is for `probe()` only: it reads the texture back to say
+            // whether a black page is a page that was never drawn or a copy
+            // that never landed.
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -511,18 +516,16 @@ impl Gpu {
         Ok(())
     }
 
-    /// Copy nine 4×4 blocks of the page vello last drew into a buffer to read
-    /// back. `None` before the first draw: there is no page yet.
-    pub fn probe(&self) -> Option<(wgpu::Buffer, u32, u32)> {
+    /// Copy nine 4×4 blocks of the page vello last drew into a buffer, and say
+    /// when the browser has them: the promise resolves with what they hold.
+    /// `None` before the first draw: there is no page yet.
+    pub fn probe(&self) -> Option<js_sys::Promise> {
         let target = self.target.as_ref()?;
         let (w, h) = (target.w, target.h);
         let blocks = PROBE_AT.len() as u32 * PROBE_AT.len() as u32;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe"),
-            size: (PROBE_ROW * 4 * blocks) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let buffer = probe_buffer(&self.device, (PROBE_ROW * 4 * blocks) as u64);
+        // A buffer the last reading left mapped cannot be copied into.
+        buffer.unmap();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -541,7 +544,7 @@ impl Gpu {
                         aspect: wgpu::TextureAspect::All,
                     },
                     wgpu::TexelCopyBufferInfo {
-                        buffer: &buffer,
+                        buffer,
                         layout: wgpu::TexelCopyBufferLayout {
                             offset: (i * PROBE_ROW * 4) as u64,
                             bytes_per_row: Some(PROBE_ROW),
@@ -558,24 +561,76 @@ impl Gpu {
             }
         }
         self.queue.submit(Some(encoder.finish()));
-        Some((buffer, w, h))
+        Some(probe_read(buffer.slice(..), buffer.slice(..), w, h))
     }
 }
 
-/// Wait for a [`Gpu::probe`] copy to land, and say what it found:
-/// `612x792 [0,0:#ffffffff 306,0:#ffffffff …]`. The only `await` in this
-/// module, and it waits on the browser, not on a document.
-pub async fn probe_read(buffer: wgpu::Buffer, w: u32, h: u32) -> Option<String> {
-    let wait = buffer.slice(..);
-    let read = buffer.slice(..);
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        wait.map_async(wgpu::MapMode::Read, move |_| {
-            let _ = resolve.call0(&JsValue::UNDEFINED);
+/// The one probe buffer, `'static` so that its slices can go where the
+/// browser's mapping callback takes them: a `Buffer` cannot be cloned, and a
+/// slice of a local one cannot outlive the call that made it. One 9 KiB buffer
+/// for the life of the module, made only when `?gputest` asks for a reading.
+fn probe_buffer(device: &wgpu::Device, size: u64) -> &'static wgpu::Buffer {
+    thread_local! {
+        static SLOT: std::cell::RefCell<Option<&'static wgpu::Buffer>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    SLOT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(buffer) = *slot {
+            if buffer.size() == size {
+                return buffer;
+            }
+        }
+        let buffer: &'static wgpu::Buffer = Box::leak(Box::new(device.create_buffer(
+            &wgpu::BufferDescriptor {
+                label: Some("probe"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        )));
+        *slot = Some(buffer);
+        buffer
+    })
+}
+
+/// Read a [`Gpu::probe`] copy back and say what it found:
+/// `612x792 [0,0:#ffffffff 306,0:#ffffffff …]`.
+///
+/// A `Promise`, not a Rust `async fn`, on purpose: an exported `async` method
+/// keeps its receiver borrowed until it resolves, so a second draw starting
+/// while a read-back was still in the browser was refused with "recursive use
+/// of an object". Here nothing of Rust's is borrowed while the page waits: the
+/// copy is submitted before this returns, and the promise carries the answer.
+pub fn probe_read(
+    wait: wgpu::BufferSlice<'static>,
+    read: wgpu::BufferSlice<'static>,
+    w: u32,
+    h: u32,
+) -> js_sys::Promise {
+    js_sys::Promise::new(&mut move |resolve, reject| {
+        // `Promise::new` hands the resolver to an `FnMut`, which cannot give it
+        // away; a clone can be given to the map callback.
+        let resolve = resolve.clone();
+        let reject = reject.clone();
+        wait.map_async(wgpu::MapMode::Read, move |result| {
+            if result.is_err() {
+                let _ = reject.call1(&JsValue::UNDEFINED, &JsValue::from_str("the page could not be read back"));
+                return;
+            }
+            let Ok(guard) = read.get_mapped_range() else {
+                let _ = reject.call1(&JsValue::UNDEFINED, &JsValue::from_str("the page could not be read back"));
+                return;
+            };
+            let data = guard.to_vec();
+            drop(guard);
+            let _ = resolve.call1(&JsValue::UNDEFINED, &JsValue::from_str(&samples(&data, w, h)));
         });
-    });
-    wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
-    let data = read.get_mapped_range().ok()?.to_vec();
-    buffer.unmap();
+    })
+}
+
+/// The nine blocks of a probe buffer, as `[x,y:#rrggbbaa …]`.
+fn samples(data: &[u8], w: u32, h: u32) -> String {
     let mut out = format!("{w}x{h} [");
     let mut i = 0usize;
     for fy in PROBE_AT {
@@ -583,7 +638,7 @@ pub async fn probe_read(buffer: wgpu::Buffer, w: u32, h: u32) -> Option<String> 
             let x = ((w.saturating_sub(4)) as f32 * fx) as u32;
             let y = ((h.saturating_sub(4)) as f32 * fy) as u32;
             let at = i * (PROBE_ROW as usize) * 4;
-            let px = &data[at..at + 4];
+            let px = data.get(at..at + 4).unwrap_or(&[0, 0, 0, 0]);
             out.push_str(&format!(
                 "{x},{y}:#{:02x}{:02x}{:02x}{:02x} ",
                 px[0], px[1], px[2], px[3]
@@ -592,5 +647,5 @@ pub async fn probe_read(buffer: wgpu::Buffer, w: u32, h: u32) -> Option<String> 
         }
     }
     out.push(']');
-    Some(out)
+    out
 }

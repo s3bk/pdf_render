@@ -834,6 +834,12 @@ async function renderPage(k, el, mine) {
     const canvas = doc.ink ? document.createElement("canvas") : null;
     let out;
     try {
+        // The canvas takes its place in the page before it is drawn on, not
+        // after: the browser only presents a canvas's WebGPU surface while the
+        // canvas is in the document, and one drawn while detached arrives as an
+        // empty black rectangle. A draw that throws is replaced by the SVG
+        // below, so nothing is lost by putting it there first.
+        if (canvas) el.replaceChildren(canvas);
         out = await doc.page(k, canvas, state.z);
     } catch (e) {
         // A GPU page that will not draw is the one failure worth retrying on
@@ -860,10 +866,10 @@ async function renderPage(k, el, mine) {
     if (mine !== gen || state.doc !== doc || state.mounted.get(k) !== el) return;
     let size = null;
     if (out && out.canvas) {
-        el.replaceChildren(out.canvas);
-        // Device pixels back to the page's own size: that is what the column
-        // lays out, and what `naturalSize` has to learn from this page.
-        size = [out.width / state.z, out.height / state.z];
+        if (el.firstChild !== out.canvas) el.replaceChildren(out.canvas);
+        // The page's own size in CSS px — a zoom must not change it — which is
+        // what the column lays out and what `naturalSize` learns from this page.
+        size = out.size;
     } else {
         el.innerHTML = out;
         if (structSel) showInk(structSel, structOp);

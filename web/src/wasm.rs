@@ -100,16 +100,12 @@ impl GpuDevice {
     }
 
     /// What the texture vello last drew into holds, sampled at nine points of
-    /// the page: `612x792 [0,0:#ffffffff …]`, or `null` before the first draw.
-    /// The one call here that is `async`, because a read-back is the browser's
-    /// work; it holds no document, only the device.
-    pub async fn probe(&mut self) -> Option<String> {
-        let gpu = self.gpu.clone();
-        let (buffer, w, h) = {
-            let borrowed = gpu.borrow();
-            borrowed.as_ref()?.probe()?
-        };
-        crate::gpu::probe_read(buffer, w, h).await
+    /// the page: `612x792 [0,0:#ffffffff …]`, as a promise, or `undefined`
+    /// before the first draw. Not `async` — see [`crate::gpu::probe_read`]:
+    /// the device must not be borrowed while the browser reads the buffer back.
+    pub fn probe(&self) -> Option<js_sys::Promise> {
+        let gpu = self.gpu.borrow();
+        gpu.as_ref()?.probe()
     }
 
     /// A magenta frame on `canvas`, which need not be a page's: the surface
