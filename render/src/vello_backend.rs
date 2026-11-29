@@ -177,7 +177,7 @@ fn transform_box(t: Transform2F, r: RectF) -> RectF {
         lo = Vector2F::new(lo.x().min(q.x()), lo.y().min(q.y()));
         hi = Vector2F::new(hi.x().max(q.x()), hi.y().max(q.y()));
     }
-    RectF::new(lo, hi)
+    RectF::from_points(lo, hi)
 }
 
 /// Record at most this many draws (0 = all of them): `?gputest` bisects a page
@@ -294,7 +294,10 @@ impl<'a> VelloBackend<'a> {
                 FillRule::Winding => Fill::NonZero,
             };
             let bb = path.bounding_box();
-            let r = RectF::new(
+            // `from_points`, not `new`: `RectF::new` takes a *size*, and a
+            // clip whose lower-right is at a negative coordinate would count
+            // as empty — which is a lie the logs have told before.
+            let r = RectF::from_points(
                 Vector2F::new(bb.x0 as f32, bb.y0 as f32),
                 Vector2F::new(bb.x1 as f32, bb.y1 as f32),
             );
@@ -427,6 +430,41 @@ impl<'a> VelloBackend<'a> {
             * Transform2F::from_scale(Vector2F::new(1.0 / (brush.image.width as f32), -1.0 / (brush.image.height as f32)))
             * Transform2F::from_translation(Vector2F::new(0.0, -(brush.image.height as f32)));
 
+        {
+            // DEBUG: where the image's pixel rectangle lands, and what the
+            // scene was told to map it with — a quad of the wrong size or in
+            // the wrong place is invisible on the page whatever vello does.
+            let t = &im_tr;
+            let box_ = transform_box(
+                im_tr,
+                RectF::new(
+                    Vector2F::new(0.0, 0.0),
+                    Vector2F::new(brush.image.width as f32, brush.image.height as f32),
+                ),
+            );
+            let mut chain = String::new();
+            for id in self.clip_chain(clip) {
+                if let Some((path, rule, _)) = self.clip_paths.get(id) {
+                    let bb = path.bounding_box();
+                    chain.push_str(&format!(
+                        " | clip {id} {rule:?} {:.2}x{:.2} at {:.2},{:.2} {} el(s)",
+                        bb.x1 - bb.x0, bb.y1 - bb.y0, bb.x0, bb.y0, path.elements().len()
+                    ));
+                }
+            }
+            println!(
+                "gpu image {}x{} {}: px box x {:.2}..{:.2} y {:.2}..{:.2}, matrix [{:.6} {:.6} {:.6} {:.6} {:.3} {:.3}] view {}x{} clip {clip:?}{chain}",
+                brush.image.width, brush.image.height,
+                match brush.image.alpha_type {
+                    vello::peniko::ImageAlphaType::Alpha => "alpha",
+                    vello::peniko::ImageAlphaType::AlphaPremultiplied => "premul",
+                },
+                box_.origin().x(), box_.upper_right().x(),
+                box_.origin().y(), box_.lower_left().y(),
+                t.m11(), t.m12(), t.m21(), t.m22(), t.m13(), t.m23(),
+                self.view_box.width(), self.view_box.height(),
+            );
+        }
         self.scene
             .draw_image(brush, transform_to_affine(im_tr));
     }
@@ -630,6 +668,8 @@ impl<'a> Backend for VelloBackend<'a> {
 
         if let Ok(image) = &*r {
             self.do_draw_image(&image, transform, clip);
+        } else if let Err(e) = &*r {
+            eprintln!("IMAGE FAIL obj={:?} {:?}x{:?}: {e:?}", xref, im.width, im.height);
         }
     }
 
