@@ -37,6 +37,22 @@ pub fn query_has(flag: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The value of `key` in the page's query string (`?clips=outer`), if any.
+pub fn query_param(key: &str) -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    let search = search.strip_prefix('?').unwrap_or(&search);
+    for pair in search.split('&') {
+        let (k, v) = match pair.split_once('=') {
+            Some(kv) => kv,
+            None => (pair, ""),
+        };
+        if k == key {
+            return Some(v.replace('+', " "));
+        }
+    }
+    None
+}
+
 /// A buffer of `len` bytes in this module's memory, for the host to fill.
 ///
 /// Same contract as `pdf_buf_alloc`: hand it back with [`mem_free`] and the
@@ -137,9 +153,19 @@ impl Viewer {
         // `?noclip`: build the scene without the producers' clip stacks. They
         // are the only part of it this side writes itself, so a page that
         // paints with clips off and is blank with them on has been clipped
-        // away, not lost.
+        // away, not lost. `?clips=outer|inner` keeps one link of each chain,
+        // which says *which* link does it.
         if crate::wasm::query_has("noclip") {
-            pdf_render::vello_backend::set_clip_layers(false);
+            pdf_render::vello_backend::set_clip_mode(pdf_render::vello_backend::ClipMode::None);
+        } else if let Some(mode) = query_param("clips") {
+            use pdf_render::vello_backend::ClipMode;
+            let mode = match mode.as_str() {
+                "none" | "off" | "0" => ClipMode::None,
+                "outer" | "page" => ClipMode::Outer,
+                "inner" | "last" => ClipMode::Inner,
+                _ => ClipMode::All,
+            };
+            pdf_render::vello_backend::set_clip_mode(mode);
         }
         Viewer {
             doc: Doc::new(file_len),

@@ -43,6 +43,12 @@ pub struct SceneStats {
     pub ink: Option<(Vector2F, Vector2F)>,
     pub clips: u64,
     pub clip_ink: Option<(Vector2F, Vector2F)>,
+    /// The deepest clip chain any draw asked for, in links.
+    pub clip_depth: u64,
+    /// Clip paths with no area: pushed, they suppress everything after them.
+    pub empty_clips: u64,
+    /// The first clip pushed — the page's own rectangle, as the scene sees it.
+    pub clip_first: Option<(Vector2F, Vector2F)>,
 }
 
 impl SceneStats {
@@ -77,13 +83,16 @@ impl SceneStats {
     }
     pub fn report(&self) -> String {
         format!(
-            "{} draw(s) ({} with no paint, {} image), ink {}, {} clip(s), clips {}",
+            "{} draw(s) ({} with no paint, {} image), ink {}, {} clip(s) depth {} ({} empty), clips {}, outer {}",
             self.draws,
             self.invisible,
             self.images,
             Self::box_str(&self.ink),
             self.clips,
+            self.clip_depth,
+            self.empty_clips,
             Self::box_str(&self.clip_ink),
+            Self::box_str(&self.clip_first),
         )
     }
 }
@@ -92,10 +101,41 @@ impl SceneStats {
 /// The clips are the one part of the scene that is ours rather than
 /// `render_page`'s, so this is what says whether they are what empties the
 /// page.
-static CLIP_LAYERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Which links of a clip chain are pushed (`?clips=all|outer|inner|none`).
+///
+/// The chain is the one part of the scene this side writes rather than
+/// `render_page`, so a page that paints with no clips and is blank with them
+/// is pinned to a *link* by bisecting the chain: `outer` pushes only the page
+/// rectangle, `inner` only the last `W n` of the stack.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClipMode {
+    /// Every link, outermost first: what a page needs.
+    All,
+    /// The outermost link only — the page's own rectangle.
+    Outer,
+    /// The innermost link only.
+    Inner,
+    /// None of them (`?noclip`).
+    None,
+}
+
+static CLIP_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_clip_layers(on: bool) {
-    CLIP_LAYERS.store(on, std::sync::atomic::Ordering::Relaxed);
+    set_clip_mode(if on { ClipMode::All } else { ClipMode::None });
+}
+
+pub fn set_clip_mode(mode: ClipMode) {
+    use std::sync::atomic::Ordering;
+    CLIP_MODE.store(
+        match mode {
+            ClipMode::All => 0,
+            ClipMode::Outer => 1,
+            ClipMode::Inner => 2,
+            ClipMode::None => 3,
+        },
+        Ordering::Relaxed,
+    );
 }
 
 /// The box `r` covers after `t`, corners transformed and re-squared: the
@@ -118,8 +158,13 @@ fn transform_box(t: Transform2F, r: RectF) -> RectF {
     RectF::new(lo, hi)
 }
 
-fn clip_layers_on() -> bool {
-    CLIP_LAYERS.load(std::sync::atomic::Ordering::Relaxed)
+fn clip_mode() -> ClipMode {
+    match CLIP_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => ClipMode::Outer,
+        2 => ClipMode::Inner,
+        3 => ClipMode::None,
+        _ => ClipMode::All,
+    }
 }
 
 impl<'a> VelloBackend<'a> {
@@ -170,23 +215,41 @@ impl<'a> VelloBackend<'a> {
     /// sheet — win, and paint a shading across the whole page.
     fn set_clip_path(&mut self, clip_path: Option<usize>) {
         self.pop_clips();
-        if !clip_layers_on() {
+        let mode = clip_mode();
+        if mode == ClipMode::None {
             return;
         }
-        for id in self.clip_chain(clip_path) {
+        let chain = self.clip_chain(clip_path);
+        let Some(&outer) = chain.first() else {
+            return;
+        };
+        self.stats.clip_depth = self.stats.clip_depth.max(chain.len() as u64);
+        let links: Vec<usize> = match mode {
+            ClipMode::All => chain.clone(),
+            ClipMode::Outer => vec![outer],
+            ClipMode::Inner => vec![*chain.last().expect("not empty")],
+            ClipMode::None => return,
+        };
+        for id in links {
             let (path, fill_rule, _) = &self.clip_paths[id];
             let style = match fill_rule {
                 FillRule::EvenOdd => Fill::EvenOdd,
                 FillRule::Winding => Fill::NonZero,
             };
             let bb = path.bounding_box();
-            SceneStats::note(
-                &mut self.stats.clip_ink,
-                RectF::new(
-                    Vector2F::new(bb.x0 as f32, bb.y0 as f32),
-                    Vector2F::new(bb.x1 as f32, bb.y1 as f32),
-                ),
+            let r = RectF::new(
+                Vector2F::new(bb.x0 as f32, bb.y0 as f32),
+                Vector2F::new(bb.x1 as f32, bb.y1 as f32),
             );
+            if !(r.width() > 0.0 && r.height() > 0.0) {
+                // An empty clip suppresses everything after it (vello encodes
+                // an empty shape), so it is worth naming separately.
+                self.stats.empty_clips += 1;
+            }
+            if self.stats.clip_first.is_none() {
+                SceneStats::note(&mut self.stats.clip_first, r);
+            }
+            SceneStats::note(&mut self.stats.clip_ink, r);
             self.stats.clips += 1;
             self.scene.push_clip_layer(style, Affine::IDENTITY, path);
             self.open_clips += 1;
