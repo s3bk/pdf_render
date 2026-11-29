@@ -191,6 +191,9 @@ body.busy #progress::before { animation: slide 1.1s ease-in-out infinite; }
 /* The width/height the script sets is the whole size; the page may not be
    shrunk or stretched by the sheet. */
 .page svg { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
+/* The GPU renderer's page: the module sets the backing store's pixel size, the
+   slot it sits in is the size the column laid out, so CSS stretches nothing. */
+.page canvas { display: block; width: 100%; height: 100%; }
 .page.enter { animation: pagein .19s ease-out both; }
 @keyframes pagein { from { opacity: 0; transform: translateY(7px) } to { opacity: 1; transform: none } }
 
@@ -495,6 +498,26 @@ const WASM = await assetUrl('pdf_web.wasm');
 // packs can be compared page for page without publishing two viewers.
 const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUrl('standard_fonts.br');
 
+// The GPU renderer's own module — a second `.wasm` from the same crate, built
+// with `--features webgpu`, plus the glue wasm-bindgen writes beside it. It is
+// fetched only by a browser that can use it: no WebGPU, no download.
+const GPU_WASM = await assetUrl('pdf_gpu.wasm');
+const GPU = { disabled: false, module: null };
+
+/** The GPU renderer, if this browser can have one.
+ *
+ *  Throws — with the reason the console says — when it cannot, and `open()`
+ *  then keeps the worker and the SVG module. */
+async function gpuRenderer() {
+    if (GPU.disabled) throw new Error('the GPU renderer is off for this page');
+    if (GPU.module) return GPU.module;
+    const gpu = await import('./gpu.js');
+    if (!(await gpu.usable())) throw new Error('no WebGPU adapter');
+    await gpu.start(GPU_WASM);
+    GPU.module = gpu;
+    return gpu;
+}
+
 const $ = (id) => document.getElementById(id);
 const stage = $("stage"), pages = $("pages");
 const state = {
@@ -556,17 +579,44 @@ async function open(url, startAt = 1) {
     try {
         say("opening …");
         // The document — the module, the bytes, the drawing — lives in a
-        // worker now (`worker.js`), and this is the handle on it: the work that
+        // worker (`worker.js`), and this is the handle on it: the work that
         // used to block this thread happens there instead. A sealed share
         // carries its key in the fragment: the bytes on the server are
         // ciphertext, and only the page can read them.
-        const doc = new Remote();
-        const opened = await doc.open({
-            url: new URL(url, location.href).href,
-            key: keyFromFragment(location.hash),
-            wasm: WASM,
-            fonts: FONTS,
-        });
+        //
+        // Unless the browser has WebGPU: then the page is a canvas, the canvas
+        // is this thread's, and the document is opened here instead. Either
+        // way the object handed to `state.doc` has the same surface, and every
+        // failure below leaves the worker to do it.
+        let doc = null, opened = null;
+        try {
+            const gpu = await gpuRenderer();
+            const candidate = new gpu.GpuDocument();
+            opened = await candidate.open({
+                url: new URL(url, location.href).href,
+                key: keyFromFragment(location.hash),
+                fonts: FONTS,
+            });
+            doc = candidate;
+            document.body.dataset.renderer = "webgpu";
+            console.log("renderer: webgpu");
+        } catch (e) {
+            const why = e && e.message ? String(e.message) : String(e);
+            console.log(`renderer: svg (${why})`);
+            document.body.dataset.renderer = "svg";
+            // Where the readout can say it and a screenshot can catch it: a
+            // console nobody has open is not a diagnosis.
+            document.body.setAttribute("data-gpu", why);
+        }
+        if (!doc) {
+            doc = new Remote();
+            opened = await doc.open({
+                url: new URL(url, location.href).href,
+                key: keyFromFragment(location.hash),
+                wasm: WASM,
+                fonts: FONTS,
+            });
+        }
         state.length = opened.length;
         state.pages = opened.pages;
         state.doc = doc;
@@ -715,6 +765,9 @@ let gen = 0;                      // which document the queue belongs to
 /** Forget everything about the pages of the document that was open. */
 function resetPages() {
     gen++;
+    for (const k of state.mounted.keys()) {
+        if (state.doc && state.doc.release) state.doc.release(k);
+    }
     pages.textContent = "";
     state.mounted.clear();
     state.mounting.clear();
@@ -752,7 +805,13 @@ function mountAround() {
     mount(k + 1); mount(k + 2);
     mount(k - 1); mount(k - 2);
     for (const [key, el] of [...state.mounted]) {
-        if (Math.abs(key - k) > KEEP) { el.remove(); state.mounted.delete(key); }
+        if (Math.abs(key - k) > KEEP) {
+            el.remove();
+            state.mounted.delete(key);
+            // The GPU keeps a surface per page canvas: once the element is gone
+            // the surface is dead weight.
+            if (state.doc && state.doc.release) state.doc.release(key);
+        }
     }
 }
 
@@ -767,18 +826,38 @@ async function renderPage(k, el, mine) {
     }
     const before = doc.bytes, beforeRequests = doc.requests;
     const t0 = performance.now();
-    let svg;
+    // The GPU renderer draws onto a canvas of the page's own; the SVG one hands
+    // back a document. `doc.ink` says which this document is.
+    const canvas = doc.ink ? document.createElement("canvas") : null;
+    let out;
     try {
-        svg = await doc.page(k);
-    } catch (e) { fail(e); return; }
+        out = await doc.page(k, canvas, state.z);
+    } catch (e) {
+        // A GPU page that will not draw is the one failure worth retrying on
+        // the other renderer: the document is fine, the device is not.
+        if (doc.ink) {
+            GPU.disabled = true;
+            console.log(`renderer: svg (${e && e.message ? e.message : e})`);
+            document.body.dataset.renderer = "svg";
+            await open(state.url, k + 1);
+            return;
+        }
+        fail(e); return;
+    }
     const t1 = performance.now();
     if (mine !== gen || state.doc !== doc || state.mounted.get(k) !== el) return;
-    el.innerHTML = svg;
-    if (structSel) showInk(structSel, structOp);
+    let size = null;
+    if (out && out.canvas) {
+        el.replaceChildren(out.canvas);
+        size = out.size;
+    } else {
+        el.innerHTML = out;
+        if (structSel) showInk(structSel, structOp);
+        size = sizeOf(el.querySelector("svg"));
+    }
     const t2 = performance.now();
     // A page that is not the size we assumed moves everything below it: say so
     // and put the column back together, keeping the reader where they were.
-    const size = sizeOf(el.querySelector("svg"));
     if (size) {
         const known = naturalSize(k);
         if (Math.abs(known[0] - size[0]) > 0.05 || Math.abs(known[1] - size[1]) > 0.05) {
@@ -808,7 +887,8 @@ async function renderPage(k, el, mine) {
     }));
     if (k === state.page) {
         say(`page ${k + 1}: ${fmt(doc.bytes - before)} in ${doc.requests - beforeRequests} request(s) · ` +
-            `${fmt(doc.bytes)} of ${fmt(state.length)} read · ${doc.workerMs} ms drawn off-thread`);
+            `${fmt(doc.bytes)} of ${fmt(state.length)} read · ${doc.workerMs} ms ` +
+            `${doc.ink ? "drawn on this thread" : "drawn off-thread"}`);
     }
 }
 
@@ -895,12 +975,23 @@ function fit() {
 /** Put a zoom in force: every slot moves, the reader stays where they were. */
 function setZoom(z) {
     const keep = progressInPage();
+    const was = state.z;
     state.z = Math.min(Math.max(z, 0.25), 6);
     relayout();
     restoreProgress(keep);
+    // A canvas is pixels, not vectors: a page drawn at another zoom is a page
+    // drawn again. An SVG page needs nothing — the browser scales it.
+    if (state.doc && state.doc.ink && Math.abs(was - state.z) > 1e-3) redrawMounted();
     $("zoomlabel").textContent = `${Math.round(state.z * 100)}%`;
     $("zoomout").disabled = state.z <= 0.251;
     $("zoomin").disabled = state.z >= 5.99;
+}
+
+/** Draw every mounted page again, at the zoom now in force. */
+function redrawMounted() {
+    for (const [k, el] of [...state.mounted]) {
+        if (state.mounted.get(k) === el) renderPage(k, el, gen);
+    }
 }
 
 function zoomBy(factor) {

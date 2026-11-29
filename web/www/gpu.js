@@ -1,0 +1,251 @@
+// The GPU renderer, on the page's own thread.
+//
+// The SVG module runs in a worker and hands the page a string (`worker.js`);
+// this one cannot, or rather should not: a canvas is drawn on by whoever owns
+// it, and carrying an OffscreenCanvas per page across a `postMessage` to save
+// an SVG string would cost more than it saves. So when WebGPU is there the
+// document lives here, and the worker is what the fallback uses.
+//
+// What it renders is the same `pdf_render`, over the same `doc.js`: the module
+// is a wasm-bindgen one — a class, typed arrays in and out, imports for the
+// DOM it draws on — so `bridge()` gives it the shape `doc.js` drives (the C
+// ABI's `pdf_*` functions over the module's memory) and nothing in `doc.js`
+// has to know which module it is talking to.
+
+import init, { Viewer, mem_alloc, mem_free } from './pdf_gpu.js';
+import { adopt, Doc, HttpSource, parseTable } from './doc.js';
+import { Sealed } from './seal.js';
+
+/** The module's linear memory; one per module instance, and it never moves —
+ *  it only grows, so a view is made per use, never kept. */
+let memory = null;
+/** Device pixels per page unit for the pass in flight. */
+let scale = 1;
+/** Why the last pass failed, when the module threw instead of reporting. */
+let failure = null;
+
+const encoder = new TextEncoder();
+
+/** Whether this browser can try at all: `navigator.gpu` present and an
+ *  adapter to be had. A false here costs one promise, not a fallback. */
+export async function usable() {
+    if (!navigator.gpu) return false;
+    try {
+        return !!(await navigator.gpu.requestAdapter());
+    } catch {
+        return false;
+    }
+}
+
+/** Load the module and give `doc.js` its adapter. Throws when the module
+ *  cannot be loaded — the caller then keeps the worker. */
+export async function start(wasmUrl) {
+    await init(wasmUrl);
+    // A throwaway document, just for its memory handle: every document of this
+    // module shares one linear memory.
+    const probe = new Viewer(0);
+    memory = probe.memory();
+    probe.free();
+    adopt(bridge());
+    return true;
+}
+
+/** One `u32`, live. */
+const word = (ptr) => new Uint32Array(memory.buffer, ptr, 1);
+
+/** Hand a string out as `[ptr, len]` in the module's memory, the way the C ABI
+ *  hands out its JSON: the caller frees it with `pdf_buf_free`. */
+function outText(text, outLen) {
+    if (text == null || text.length === 0) {
+        word(outLen)[0] = 0;
+        return 0;
+    }
+    const bytes = encoder.encode(text);
+    const ptr = mem_alloc(bytes.length);
+    new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
+    word(outLen)[0] = bytes.length;
+    return ptr;
+}
+
+/** The C ABI's surface, over the wasm-bindgen one. */
+function bridge() {
+    return {
+        get memory() {
+            return memory;
+        },
+        pdf_abi: () => 1,
+
+        pdf_buf_alloc: (len) => mem_alloc(len),
+        pdf_buf_free: (ptr, len) => mem_free(ptr, len),
+        pdf_doc_new: (len) => new Viewer(len),
+        pdf_doc_free: (viewer) => viewer.free(),
+        pdf_supply: (viewer, offset, ptr, len) => viewer.supply(offset, ptr, len),
+        pdf_fonts: (viewer, ptr, len) => viewer.fonts(ptr, len),
+
+        /** The zoom the next pass draws at; the SVG module has no such thing. */
+        pdf_page_scale: (_viewer, z) => {
+            scale = z;
+        },
+
+        /** One pass: a range table (`[start, len, …]`, `count` pairs) or
+         *  nothing. A failure is `0xFFFF_FFFF` in the out-parameter, like the
+         *  C ABI, because that is the shape `doc.js` reads. */
+        pdf_page_needs: (viewer, page, outCount) => {
+            let table;
+            try {
+                // `None` comes back as `undefined` from wasm-bindgen, not null.
+                table = viewer.needs(page, scale) || null;
+            } catch (e) {
+                failure = e && e.message ? String(e.message) : String(e);
+                word(outCount)[0] = 0xffffffff;
+                return 0;
+            }
+            if (!table || table.length === 0) {
+                word(outCount)[0] = 0;
+                return 0;
+            }
+            const ptr = mem_alloc(table.length * 4);
+            new Uint32Array(memory.buffer, ptr, table.length).set(table);
+            word(outCount)[0] = table.length / 2;
+            return ptr;
+        },
+        pdf_ranges_free: (ptr, count) => {
+            if (ptr && count !== 0xffffffff) mem_free(ptr, count * 8);
+        },
+
+        /** The page onto a canvas: `[width, height]` in device pixels, or null
+         *  when the pass that was asked for drew nothing. */
+        pdf_page_draw: (viewer, page, canvas) => viewer.draw(page, canvas),
+        pdf_page_release: (viewer, page) => viewer.release(page),
+
+        pdf_num_pages: (viewer) => viewer.num_pages(),
+        pdf_held: (viewer) => viewer.held(),
+        pdf_outline: (viewer, outLen) => outText(viewer.outline(), outLen),
+        pdf_structure: (viewer, outLen) => outText(viewer.structure(), outLen),
+        pdf_error: (viewer, outLen) => {
+            const why = viewer.error() || failure;
+            failure = null;
+            return outText(why, outLen);
+        },
+    };
+}
+
+/** Bytes of a PDF at `url`, without reading it: HEAD, else a one-byte range. */
+async function fileLength(url) {
+    const head = await fetch(url, { method: 'HEAD' });
+    const len = head.headers.get('content-length');
+    if (head.ok && len) return Number(len);
+    const probe = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+    const range = probe.headers.get('content-range'); // "bytes 0-0/123456"
+    const total = range && range.split('/').pop();
+    if (!total || total === '*') throw new Error(`${url}: the server does not say how large it is`);
+    return Number(total);
+}
+
+/** The sender's per-page table, if it shipped one: `<pdf>.tbl` next to the
+ *  file. No table is not an error. */
+async function loadTable(url) {
+    try {
+        const response = await fetch(`${url}.tbl`);
+        if (!response.ok) return null;
+        return parseTable(await response.text());
+    } catch (e) {
+        console.log(`no range table: ${e.message || e}`);
+        return null;
+    }
+}
+
+/** A document drawn on this thread, with the same surface `Remote` has — so
+ *  `index.html` chooses a renderer by choosing which object to open, and
+ *  nothing above it has to branch again except where the page lands. */
+export class GpuDocument {
+    pages = 0;
+    length = 0;
+    hasTable = false;
+    tableToc = [];
+    /** This renderer draws onto a canvas, not into a string. */
+    ink = true;
+    /** Milliseconds the last page took, drawing included: the readout's
+     *  "off-thread" number is this one's "on this thread". */
+    workerMs = 0;
+    #doc = null;
+
+    get bytes() {
+        return this.#doc ? this.#doc.bytes : 0;
+    }
+
+    get requests() {
+        return this.#doc ? this.#doc.requests : 0;
+    }
+
+    get preload() {
+        return this.#doc ? this.#doc.preload : { bytes: 0, requests: 0 };
+    }
+
+    async open({ url, key, fonts }) {
+        const source = key ? await Sealed.open(url, key) : new HttpSource(url, await fileLength(url));
+        const doc = new Doc(source);
+        this.#doc = doc;
+        const fontBytes = await doc.fonts(fonts);
+        const table = await loadTable(url);
+        if (table) {
+            doc.setTable(table);
+            this.hasTable = true;
+            this.tableToc = table.toc;
+        }
+        this.pages = await doc.open();
+        this.length = source.length;
+        return {
+            pages: this.pages,
+            length: this.length,
+            fonts: fontBytes,
+            hasTable: this.hasTable,
+            tableToc: this.tableToc,
+            tablePages: table ? table.pages.size : 0,
+            bytes: doc.bytes,
+            requests: doc.requests,
+            preload: { ...doc.preload },
+        };
+    }
+
+    /** One page drawn onto `canvas` at `z` CSS px per page unit, or — if the
+     *  canvas is refused — the SVG string as usual. */
+    async page(index, canvas, z) {
+        const t0 = performance.now();
+        // The module works in device pixels per page unit (1/72"), the page is
+        // laid out in CSS pixels: 96 of them to the inch, and the device pixel
+        // ratio on top so the text is as sharp as the screen.
+        const dpr = window.devicePixelRatio || 1;
+        const scale = z * (96 / 72) * dpr;
+        const out = await this.#doc.page(index, canvas, scale);
+        this.workerMs = Math.round(performance.now() - t0);
+        if (out && out.canvas) {
+            // The module's `[width, height]` are device pixels; the column
+            // needs the page's own size, which a zoom must not change.
+            return { canvas: out.canvas, size: [out.width / (z * dpr), out.height / (z * dpr)] };
+        }
+        return out;
+    }
+
+    prefetch(index) {
+        return this.#doc.prefetch(index);
+    }
+
+    outline() {
+        return this.#doc.outline();
+    }
+
+    structure() {
+        return this.#doc.structure();
+    }
+
+    /** The canvas of `index` has left the document: let the GPU let it go. */
+    release(index) {
+        if (this.#doc) this.#doc.release(index);
+    }
+
+    free() {
+        if (this.#doc) this.#doc.free();
+        this.#doc = null;
+    }
+}

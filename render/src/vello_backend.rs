@@ -22,6 +22,10 @@ pub struct VelloBackend<'a> {
     cache: &'a mut Cache<OutlineBuilder>,
     /// How many clip layers are currently open on the scene.
     open_clips: usize,
+    /// The rectangle `render_page` sized the page to, in the scene's own
+    /// pixels. Whoever rasterises the scene needs it: a vello scene carries no
+    /// size of its own, and the page is drawn at the origin.
+    view_box: RectF,
 }
 
 impl<'a> VelloBackend<'a> {
@@ -31,7 +35,12 @@ impl<'a> VelloBackend<'a> {
             clip_paths: vec![],
             cache,
             open_clips: 0,
+            view_box: RectF::default(),
         }
+    }
+    /// The page's rectangle in scene pixels, as `render_page` set it.
+    pub fn view_box(&self) -> RectF {
+        self.view_box
     }
     /// A clip path and its ancestors, outermost first.
     fn clip_chain(&self, clip: Option<usize>) -> Vec<usize> {
@@ -254,7 +263,9 @@ impl<'a> Backend for VelloBackend<'a> {
     }
     fn add_text(&mut self, span: crate::TextSpan<OutlineBuilder>, clip: Option<Self::ClipPathId>) {}
 
-    fn set_view_box(&mut self, r: pathfinder_geometry::rect::RectF) {}
+    fn set_view_box(&mut self, r: pathfinder_geometry::rect::RectF) {
+        self.view_box = r;
+    }
 
     fn draw_image(
         &mut self,

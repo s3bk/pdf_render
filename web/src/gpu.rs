@@ -1,0 +1,409 @@
+//! A page on a `<canvas>`: vello draws it, WebGPU presents it.
+//!
+//! `pdf_render::vello_backend` builds one `vello::Scene` per page — the same
+//! paths, glyphs and images the SVG backend emits, as an encoded scene. This
+//! module owns the other half: a `wgpu` device on the browser's WebGPU
+//! backend, a `vello::Renderer` over it, and the one thing vello 0.11 leaves
+//! out on wasm — the copy from its own texture to a canvas.
+//!
+//! Why a copy at all: vello renders into an `Rgba8Unorm` storage texture, and
+//! a canvas's swap-chain texture cannot have `STORAGE_BINDING`. So the page
+//! lands in a texture of ours and a three-vertex pass reads it back out, one
+//! texel for one texel, no sampler and no colour management: vello writes
+//! sRGB-encoded bytes and the surface format is chosen without the `srgb`
+//! suffix, so the bytes are already what the display wants.
+//!
+//! One device, several canvases: the viewer keeps the pages either side of the
+//! reader mounted, each in its own element, so every page gets a *surface* of
+//! its own on the one device — a device per page would be five GPU contexts
+//! for one document. The texture vello draws into is the opposite: one, reused,
+//! because it is needed only for the length of a `draw`.
+
+use std::collections::HashMap;
+
+use wasm_bindgen::prelude::*;
+use web_sys::HtmlCanvasElement;
+
+/// The copy from vello's texture to a canvas.
+///
+/// `textureLoad` at the framebuffer position is exact: no filtering, no
+/// half-texel to get wrong. Row 0 of vello's texture is the top of the page
+/// and row 0 of a framebuffer is the top of the canvas, so nothing is flipped.
+const BLIT: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    var corner = array<vec2<f32>, 3>(vec2(-1.0, -3.0), vec2(-1.0, 1.0), vec2(3.0, 1.0));
+    return vec4<f32>(corner[i], 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(at.xy), 0);
+}
+"#;
+
+/// The device, the renderer, and one surface per page canvas.
+pub struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: vello::Renderer,
+    /// The blit's pipeline, for the surface format it was built for. A second
+    /// canvas with another format rebuilds it; the shader is kept for that.
+    shader: wgpu::ShaderModule,
+    blit_layout: wgpu::PipelineLayout,
+    blit: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// The texture binding the blit reads, and its pipeline layout.
+    bind_layout: wgpu::BindGroupLayout,
+    /// Where vello draws. Rebuilt when a page of another size comes along,
+    /// kept across pages of the same size.
+    target: Option<Target>,
+    /// Page number → the canvas showing it.
+    slots: HashMap<u32, Slot>,
+}
+
+struct Target {
+    w: u32,
+    h: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+}
+
+struct Slot {
+    /// The canvas this surface was made for. A page that lines up a new
+    /// element (a re-render, a re-layout) needs a new surface: a wgpu surface
+    /// belongs to the canvas it was created from, for good.
+    canvas: JsValue,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl Gpu {
+    /// A device that can present to `canvas`, with that canvas as the surface
+    /// of `page`.
+    ///
+    /// Every step can fail for reasons the caller cannot fix — no adapter, no
+    /// device, a canvas already claimed — so each is reported as the string
+    /// the page shows before it falls back to SVG.
+    pub async fn new(page: u32, canvas: &HtmlCanvasElement) -> Result<Gpu, String> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Only the browser's own WebGPU: this module exists to use it, and a
+        // WebGL fallback would be a third renderer nobody asked for.
+        desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+        let instance = wgpu::Instance::new(desc);
+
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(|e| format!("no canvas to draw on: {e}"))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                // The adapter this page can actually reach, at the limits it
+                // reports: bucketing them would hide a device behind a lower
+                // set than vello needs on the pages that can render.
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("pdf_web"),
+                required_features: wgpu::Features::empty(),
+                // What the adapter offers, not what this code wishes it
+                // offered: the same module runs on a phone and a desktop.
+                required_limits: adapter.limits(),
+                memory_hints: wgpu::MemoryHints::default(),
+                trace: wgpu::Trace::Off,
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            })
+            .await
+            .map_err(|e| format!("no GPU device: {e}"))?;
+        let renderer = vello::Renderer::new(
+            &device,
+            vello::RendererOptions {
+                use_cpu: false,
+                antialiasing_support: vello::AaSupport::area_only(),
+                num_init_threads: None,
+                pipeline_cache: None,
+            },
+        )
+        .map_err(|e| format!("vello cannot use this device: {e}"))?;
+
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("page blit"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("page blit"),
+            source: wgpu::ShaderSource::Wgsl(BLIT.into()),
+        });
+        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("page blit"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+
+        let mut gpu = Gpu {
+            instance,
+            adapter,
+            device,
+            queue,
+            renderer,
+            shader,
+            blit_layout,
+            blit: None,
+            bind_layout,
+            target: None,
+            slots: HashMap::new(),
+        };
+        let format = gpu.add_slot(page, canvas)?;
+        gpu.blit = Some((format, gpu.build_blit(format)));
+        Ok(gpu)
+    }
+
+    /// Rasterise `scene` at `w`×`h` device pixels and put it on `page`'s
+    /// canvas.
+    pub fn draw(
+        &mut self,
+        page: u32,
+        canvas: &HtmlCanvasElement,
+        scene: &vello::Scene,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        let (w, h) = (w.max(1), h.max(1));
+        // The browser's swap chain follows the canvas's own size, not the
+        // surface configuration below: set it before anything is configured.
+        if canvas.width() != w || canvas.height() != h {
+            canvas.set_width(w);
+            canvas.set_height(h);
+        }
+        let format = self.slot(page, canvas, w, h)?;
+        if self.blit.as_ref().map(|(f, _)| *f) != Some(format) {
+            self.blit = Some((format, self.build_blit(format)));
+        }
+        self.target(w, h);
+
+        self.renderer
+            .render_to_texture(
+                &self.device,
+                &self.queue,
+                scene,
+                &self.target.as_ref().expect("just made").view,
+                &vello::RenderParams {
+                    // A page is white paper: the scene paints ink over it and
+                    // nothing is left transparent.
+                    base_color: vello::peniko::Color::WHITE,
+                    width: w,
+                    height: h,
+                    antialiasing_method: vello::AaConfig::Area,
+                },
+            )
+            .map_err(|e| format!("the page could not be drawn: {e}"))?;
+
+        let target = self.target.as_ref().expect("just made");
+        let slot = self.slots.get(&page).expect("just made");
+        let frame = match slot.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            // The canvas changed shape between the configure and now: put it
+            // back, and let the next draw land. (The page is already drawn;
+            // nothing is lost but this frame.)
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                slot.surface.configure(&self.device, &slot.config);
+                return Ok(());
+            }
+            other => return Err(format!("no frame to draw on: {other:?}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("page blit"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("page blit"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.blit.as_ref().expect("just built").1);
+            pass.set_bind_group(0, &target.bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    /// Forget the surface of `page`: its canvas is no longer in the document.
+    pub fn release(&mut self, page: u32) {
+        self.slots.remove(&page);
+    }
+
+    fn build_blit(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("page blit"),
+                layout: Some(&self.blit_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    /// Make sure `page` has a surface on `canvas`, sized `w`×`h`, and say what
+    /// format it takes.
+    fn slot(
+        &mut self,
+        page: u32,
+        canvas: &HtmlCanvasElement,
+        w: u32,
+        h: u32,
+    ) -> Result<wgpu::TextureFormat, String> {
+        let handle = JsValue::from(canvas.clone());
+        let same = self
+            .slots
+            .get(&page)
+            .map(|s| s.canvas == handle)
+            .unwrap_or(false);
+        if !same {
+            self.add_slot(page, canvas)?;
+        }
+        let slot = self.slots.get_mut(&page).expect("just made");
+        if (slot.config.width, slot.config.height) != (w, h) {
+            slot.config.width = w;
+            slot.config.height = h;
+            slot.surface.configure(&self.device, &slot.config);
+        }
+        Ok(slot.config.format)
+    }
+
+    fn add_slot(&mut self, page: u32, canvas: &HtmlCanvasElement) -> Result<wgpu::TextureFormat, String> {
+        let surface = self
+            .instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(|e| format!("no canvas to draw on: {e}"))?;
+        let caps = surface.get_capabilities(&self.adapter);
+        // vello writes sRGB-encoded bytes; a surface format with the `srgb`
+        // suffix would encode them a second time and the page would come out
+        // washed out. Prefer a plain one.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or_else(|| caps.formats[0]);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            // Auto is sRGB with standard tone mapping on the browser backend,
+            // which is what the bytes vello writes already are.
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Opaque),
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&self.device, &config);
+        self.slots.insert(
+            page,
+            Slot {
+                canvas: JsValue::from(canvas.clone()),
+                surface,
+                config,
+            },
+        );
+        Ok(format)
+    }
+
+    /// Make sure the texture vello draws into is `w`×`h`.
+    fn target(&mut self, w: u32, h: u32) {
+        if self.target.as_ref().map(|t| (t.w, t.h)) == Some((w, h)) {
+            return;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("page"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // vello's output format, whatever the canvas's surface takes.
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("page blit"),
+            layout: &self.bind_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        self.target = Some(Target {
+            w,
+            h,
+            texture,
+            view,
+            bind,
+        });
+    }
+}

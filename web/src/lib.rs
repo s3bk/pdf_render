@@ -31,11 +31,17 @@ use pdf_render::pdf::object::ParseOptions;
 use pdf_render::rangecache::{coalesce, LazyReader, RangeCache};
 use pdf_render::svg_backend::{OutlineBuilder, SvgBackend};
 use pdf_render::{render_page, Backend as _, Cache, MemDir, StandardCache, Transform2F};
+#[cfg(feature = "webgpu")]
+use pdf_render::vello_backend::{OutlineBuilder as SceneBuilder, VelloBackend};
 
 mod abi;
 pub mod outline;
 mod structure;
 mod svg;
+#[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+mod gpu;
+#[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+mod wasm;
 
 #[cfg(test)]
 mod tests;
@@ -111,19 +117,33 @@ impl PdfBackend for Borrowed<'_, '_> {
     }
 }
 
-#[derive(Debug)]
+/// What one pass produced.
+///
+/// Not `Debug`: a vello scene is a list of encoded ops and has none.
 enum Passed {
     Opened(u32),
     Page(String),
     Outline(String),
     Structure(String),
+    /// A page as a vello scene, with its size in device pixels.
+    #[cfg(feature = "webgpu")]
+    Scene(vello::Scene, u32, u32),
 }
 
 /// One document, and the bytes of it that have arrived.
 pub struct Doc {
     cache: RangeCache,
     render: Cache<OutlineBuilder>,
+    /// The same document, drawn into vello scenes instead of SVG. A second
+    /// cache because the two backends keep different per-page state (decoded
+    /// fonts, images); the document is parsed twice, once per renderer, and
+    /// only one of them is ever used by a given host.
+    #[cfg(feature = "webgpu")]
+    scene_render: Cache<SceneBuilder>,
     ready: Option<(u32, String)>,
+    /// The scene `prepare_scene` just built, and its pixel size.
+    #[cfg(feature = "webgpu")]
+    ready_scene: Option<(u32, vello::Scene, u32, u32)>,
     opened: Option<u32>,
     outline: Option<String>,
     structure: Option<String>,
@@ -131,6 +151,12 @@ pub struct Doc {
     /// The last list handed out. A pass that asks for the same bytes twice has
     /// not lost anything to the network, so it must not loop.
     last_need: Vec<Range<usize>>,
+    /// The font bundle, kept so a second renderer can be handed the same fonts.
+    #[cfg(feature = "webgpu")]
+    fonts: Option<Vec<u8>>,
+    /// Whether `scene_render` has been given the bundle yet.
+    #[cfg(feature = "webgpu")]
+    scene_fonts: bool,
 }
 
 impl Doc {
@@ -142,12 +168,20 @@ impl Doc {
         Doc {
             cache: RangeCache::new(file_len as usize),
             render: Cache::new(OutlineBuilder {}),
+            #[cfg(feature = "webgpu")]
+            scene_render: Cache::new(SceneBuilder {}),
             ready: None,
+            #[cfg(feature = "webgpu")]
+            ready_scene: None,
             opened: None,
             outline: None,
             structure: None,
             error: None,
             last_need: Vec::new(),
+            #[cfg(feature = "webgpu")]
+            fonts: None,
+            #[cfg(feature = "webgpu")]
+            scene_fonts: false,
         }
     }
 
@@ -171,6 +205,13 @@ impl Doc {
     pub fn set_fonts(&mut self, bundle: &[u8]) -> Result<(), String> {
         let dir = MemDir::parse_bundle(bundle).map_err(|e| e.to_string())?;
         self.render.set_standard(StandardCache::with_dir(dir));
+        #[cfg(feature = "webgpu")]
+        {
+            // Kept, not applied: a host uses one renderer or the other, so the
+            // bundle is parsed for the scene renderer only when a scene is
+            // actually asked for — and only then does it cost its memory twice.
+            self.fonts = Some(bundle.to_vec());
+        }
         Ok(())
     }
 
@@ -184,10 +225,47 @@ impl Doc {
     /// and only the host can go and get them. So this says what to fetch and
     /// is called again after the fetch, until it stops asking.
     pub fn prepare(&mut self, page: u32) -> Ready {
+        let out = self.pass(page);
+        self.dispatch(page, out)
+    }
+
+    /// The same pass, for the GPU module: the page comes out as a vello scene
+    /// drawn at `scale` device pixels per page unit (`1.0` is 1 px per 1/72"),
+    /// with the size it has to be rasterised at.
+    ///
+    /// The bytes it needs are fetched exactly like the SVG path's: the host
+    /// asks, fetches, supplies, asks again.
+    #[cfg(feature = "webgpu")]
+    pub fn prepare_scene(&mut self, page: u32, scale: f32) -> Ready {
+        let out = self.pass_scene(page, scale);
+        self.dispatch(page, out)
+    }
+
+    /// The scene `prepare_scene` just built, if it is for `page`: the scene and
+    /// its pixel size.
+    #[cfg(feature = "webgpu")]
+    pub fn take_scene(&mut self, page: u32) -> Option<(vello::Scene, u32, u32)> {
+        match self.ready_scene.take() {
+            Some((p, scene, w, h)) if p == page => Some((scene, w, h)),
+            _ => None,
+        }
+    }
+
+    /// What one pass produced, once the host has said it holds every byte the
+    /// pass asked for. Shared by the SVG and the GPU path: the fetching
+    /// protocol is the same, only the output differs.
+    fn dispatch(
+        &mut self,
+        page: u32,
+        (out, misses): (Result<Passed, String>, Vec<Range<usize>>),
+    ) -> Ready {
         self.ready = None;
         self.outline = None;
         self.structure = None;
-        let (out, misses) = self.pass(page);
+        #[cfg(feature = "webgpu")]
+        {
+            self.ready_scene = None;
+        }
         let missing = self.cache.missing(&misses);
 
         if !missing.is_empty() {
@@ -241,6 +319,12 @@ impl Doc {
                 self.structure = Some(json);
                 self.error = None;
                 Ready::Structure
+            }
+            #[cfg(feature = "webgpu")]
+            Ok(Passed::Scene(scene, w, h)) => {
+                self.ready_scene = Some((page, scene, w, h));
+                self.error = None;
+                Ready::Page
             }
             Err(e) => {
                 self.error = Some(e);
@@ -338,6 +422,77 @@ impl Doc {
                 failures.join(" | ")
             );
             Ok(Passed::Page(svg.replacen("</svg>", &format!("{note}</svg>"), 1)))
+        })();
+        drop(reader);
+        (out, log.take())
+    }
+
+    /// One pass that draws the page into a vello scene instead of SVG.
+    ///
+    /// `scale` is device pixels per page unit — the viewer's zoom, with `1.0`
+    /// at 1 px per 1/72" — so the scene is built at its final size and needs
+    /// no scaling at raster time.
+    #[cfg(feature = "webgpu")]
+    fn pass_scene(
+        &mut self,
+        page: u32,
+        scale: f32,
+    ) -> (Result<Passed, String>, Vec<Range<usize>>) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale.clamp(0.01, 64.0)
+        } else {
+            1.0
+        };
+        // A document without fonts still renders; it just loses its text. But
+        // a bundle that was handed in must reach this renderer before the first
+        // page, or the page would be drawn text-less for good.
+        if !self.scene_fonts {
+            if let Some(bundle) = self.fonts.take() {
+                match MemDir::parse_bundle(&bundle) {
+                    Ok(dir) => self
+                        .scene_render
+                        .set_standard(StandardCache::with_dir(dir)),
+                    Err(e) => return (Err(e.to_string()), Vec::new()),
+                }
+            }
+            self.scene_fonts = true;
+        }
+        let Doc {
+            cache,
+            scene_render,
+            ..
+        } = self;
+        let (reader, log) = LazyReader::new(cache);
+        let out = (|| {
+            let file = File::load_data(
+                Borrowed(&reader),
+                b"",
+                viewer_options(),
+                NoCache,
+                NoCache,
+                NoLog,
+            )
+            .map_err(|e| e.to_string())?;
+            if page == OPEN_ONLY {
+                return Ok(Passed::Opened(file.num_pages()));
+            }
+            if page == OUTLINE_ONLY || page == STRUCTURE_ONLY {
+                return Err("that pass draws no page".into());
+            }
+            let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
+            let resolver = file.resolver();
+            let mut backend = VelloBackend::new(scene_render);
+            // A pure scale: the page is drawn at the origin, so the scene's
+            // view box (below) is exactly the pixel rectangle to rasterise.
+            let zoom = Transform2F::row_major(scale, 0.0, 0.0, 0.0, scale, 0.0);
+            render_page(&mut backend, &resolver, &page_obj, zoom).map_err(|e| e.to_string())?;
+            let view_box = backend.view_box();
+            let (w, h) = (view_box.width(), view_box.height());
+            Ok(Passed::Scene(
+                backend.finish(),
+                (w.ceil() as u32).max(1),
+                (h.ceil() as u32).max(1),
+            ))
         })();
         drop(reader);
         (out, log.take())

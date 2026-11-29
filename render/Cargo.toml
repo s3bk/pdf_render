@@ -29,8 +29,11 @@ glyphmatcher = ["dep:glyphmatcher", "native"]
 # backends below replace it, and it pulls in the whole pathfinder renderer
 # stack.
 pathfinder = ["dep:pathfinder_renderer", "native"]
-# GPU rendering through vello (wgpu).
-vello = ["dep:vello", "native"]
+# Build a vello `Scene` per page. This is the drawing half only: no wgpu, no
+# device, no window — the scene it produces is rendered by whoever owns a GPU
+# (a native example, the browser viewer). Kept free of `native` and of vello's
+# `wgpu` feature for exactly that reason: a wasm build makes scenes too.
+vello = ["dep:vello"]
 # Software rendering without a GPU, via the vello_cpu crate.
 vello_cpu = ["dep:vello_cpu"]
 
@@ -128,7 +131,10 @@ pathfinder_content = { git = "https://github.com/servo/pathfinder" }
 pathfinder_renderer = { git = "https://github.com/servo/pathfinder", optional = true }
 
 peniko = "0.6"
-vello = { version = "=0.11.0", optional = true }
+# Scene building only: vello's own `wgpu` feature pulls the whole GPU stack
+# (wgpu, naga, vello_shaders) into every build of this crate, and nothing here
+# rasterises. A caller that wants pixels enables `vello/wgpu` itself.
+vello = { version = "=0.11.0", optional = true, default-features = false }
 vello_encoding = "=0.11.0"
 vello_cpu = { version = "0.3", optional = true, default-features = false, features = ["std", "png", "u8_pipeline", "f32_pipeline"] }
 

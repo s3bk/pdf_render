@@ -7,6 +7,24 @@ description = "pdf_render in the browser: a document fetched by range, page by p
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The default build is the module a host audits: the C ABI, no imports at all,
+# one SVG per page. It stays that way.
+default = []
+# A second module from the same crate: the same pages drawn by vello on wgpu's
+# webgpu backend onto a <canvas>, for the hosts whose browser has one. It is
+# the *primary* renderer in that case and the SVG module is the fallback; the
+# two are separate .wasm files so the audited one keeps its empty import list.
+webgpu = [
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:js-sys",
+    "dep:web-sys",
+    "dep:vello",
+    "dep:wgpu",
+    "pdf_render/vello",
+]
+
 [dependencies]
 # No `native`: no filesystem, no environment, no GPU stack. The SVG backend is
 # pure Rust and produces a document the browser can display without a canvas.
@@ -17,6 +35,21 @@ log = "0.4"
 # Build-time only (`wasm_report --gz`): what the module costs on the wire, in
 # the encoding a server will send it in. Already in the tree through pdf.
 flate2 = "1"
+
+# --- the GPU module's side of the browser ---
+# vello with `wgpu`: the scene is built by `pdf_render::vello_backend` and
+# rasterised here. Nothing above this line needs any of it.
+vello = { version = "=0.11.0", optional = true, default-features = false, features = ["wgpu"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["webgpu", "wgsl"] }
+wasm-bindgen = { version = "0.2.130", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "Window",
+] }
 
 [dev-dependencies]
 # Only for the tests: a simulated network in front of the same code path.

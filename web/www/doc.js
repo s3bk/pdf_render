@@ -25,7 +25,17 @@ export async function load(wasmUrl) {
     if (imports.length !== 0) {
         throw new Error(`the module wants ${imports.length} import(s): ${imports.map(i => i.module + "." + i.name)}`);
     }
-    mod = instance.exports;
+    return adopt(instance.exports);
+}
+
+/** Drive `exports` instead of the module `load` fetched.
+ *
+ *  The GPU module is a `wasm-bindgen` one with imports of its own, so it
+ *  cannot pass `load`'s audit and has nothing to audit: `gpu.js` gives it the
+ *  C ABI's shape and hands it over here. Everything below this line — the
+ *  ranges, the bytes, the pages — is the same code for either renderer. */
+export function adopt(exports) {
+    mod = exports;
     const abi = mod.pdf_abi();
     if (abi !== 1) throw new Error(`module ABI ${abi}, viewer wants 1`);
     outCount = mod.pdf_buf_alloc(4);
@@ -205,8 +215,17 @@ export class Doc {
         return this.numPages;
     }
 
-    /** One page, as a self-contained SVG document. */
-    async page(index) {
+    /** One page.
+     *
+     *  Without a canvas, and unless the module can draw on one, this is a
+     *  self-contained SVG document. With a canvas — the GPU module — the page
+     *  is drawn onto it at `scale` **device** pixels per page unit and this
+     *  returns `{ canvas, width, height }`, the pixel size it was drawn at.
+     *
+     *  Either way the bytes come the same way: ask, fetch, hand in, ask again. */
+    async page(index, canvas = null, scale = 1) {
+        const ink = !!(canvas && mod.pdf_page_draw);
+        if (ink && mod.pdf_page_scale) mod.pdf_page_scale(this.#doc, scale);
         // If the sender told us what this page reads, ask for all of it at
         // once — the page then renders in this pass instead of the next one.
         const known = this.#table && this.#table.get(index + 1);
@@ -215,6 +234,11 @@ export class Doc {
             if (missing.length) await this.#fetch(missing);
         }
         await this.#settle(index);
+        if (ink) {
+            const size = await mod.pdf_page_draw(this.#doc, index, canvas);
+            if (!size) throw new Error(this.#lastError() || `page ${index + 1} is not ready`);
+            return { canvas, width: size[0], height: size[1] };
+        }
         const ptr = mod.pdf_page_svg(this.#doc, index, outLen);
         const len = u32(outLen)[0];
         if (!ptr) throw new Error(this.#lastError() || `page ${index + 1} is not ready`);
@@ -365,6 +389,12 @@ export class Doc {
     #lastError() {
         const ptr = mod.pdf_error(this.#doc, outLen);
         return takeText(ptr, u32(outLen)[0]);
+    }
+
+    /** Page `index`'s canvas has left the document: let a GPU module release
+     *  what it kept for it. Nothing to do for the SVG module. */
+    release(index) {
+        if (this.#doc && mod.pdf_page_release) mod.pdf_page_release(this.#doc, index);
     }
 
     free() {
