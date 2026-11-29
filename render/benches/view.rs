@@ -19,8 +19,27 @@ fn render_file(path: &Path) -> Vec<Scene> {
     }).collect()
 }
 
+/// Where the test corpus lives, looked up the way this repository documents
+/// (see pdf-testfiles/README.md): `$PDF_TESTFILES`, a sibling checkout of
+/// `pdf-testfiles`, or a local untracked `files/` inside this repository.
+fn corpus(name: &str) -> Option<std::path::PathBuf> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("PDF_TESTFILES") {
+        roots.push(std::path::PathBuf::from(dir).join("files"));
+    }
+    roots.push(repo.join("../pdf-testfiles").join("files"));
+    roots.push(repo.join("files"));
+    roots.into_iter().map(|root| root.join(name)).find(|path| path.is_file())
+}
+
 fn bench_file(c: &mut Criterion, name: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("files").join(name);
+    // A missing document is not a failure: the corpus is a separate checkout
+    // and a benchmark run without it should still work.
+    let Some(path) = corpus(name) else {
+        eprintln!("view bench: no {name} (set PDF_TESTFILES to the pdf-testfiles checkout); skipped");
+        return;
+    };
     c.bench_function(name, |b| b.iter(|| render_file(&path)));
 }
 

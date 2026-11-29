@@ -1107,6 +1107,21 @@ fn program_on_path(program: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// The `files/` directory of the `pdf-testfiles` checkout, wherever it is:
+/// `$PDF_TESTFILES`, a sibling of this repository, or the old location inside
+/// the `pdf` checkout (still honoured so existing setups keep working).
+fn test_corpus() -> PathBuf {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(dir) = std::env::var_os("PDF_TESTFILES") {
+        return PathBuf::from(dir).join("files");
+    }
+    let sibling = repo.join("../../pdf-testfiles/files");
+    if sibling.is_dir() {
+        return sibling;
+    }
+    repo.join("../../pdf/files")
+}
+
 /// PDFs to compare: `PDF_COMPARE_PDF`, `PDF_COMPARE_DIR`, and documents from the
 /// repository as a default.
 fn corpus() -> Vec<PathBuf> {
@@ -1137,10 +1152,11 @@ fn corpus() -> Vec<PathBuf> {
     if pdfs.is_empty() {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut candidates = vec![repo.join("../wasm/logo.pdf")];
-        // Documents from the `pdf` checkout next to this repository, when it is
-        // there: small files that between them use text, vector art, images and
-        // form XObjects. Encrypted and deliberately broken files are left out.
-        let pdf_files = repo.join("../../pdf/files");
+        // Documents from the `pdf-testfiles` checkout next to this repository,
+        // when it is there: small files that between them use text, vector art,
+        // images and form XObjects. Encrypted and deliberately broken files are
+        // left out.
+        let pdf_files = test_corpus();
         for name in [
             "example.pdf",
             "pdf-sample.pdf",
