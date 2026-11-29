@@ -364,6 +364,42 @@ impl Gpu {
         }
         self.target(w, h);
 
+        // `?gputest` only: a colour no page can produce, under the page. The
+        // probe reads this texture, so a page that comes back white says vello
+        // cleared the texture and drew nothing, and a page that comes back
+        // navy says vello never touched it at all — two different faults that
+        // a white reading cannot tell apart.
+        if gpu_test() {
+            let target = self.target.as_ref().expect("just made");
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("marker"),
+                });
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("marker"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.5,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.queue.submit(Some(encoder.finish()));
+        }
+
         self.renderer
             .render_to_texture(
                 &self.device,
