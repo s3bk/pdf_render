@@ -869,7 +869,9 @@ async function renderPage(k, el, mine) {
         if (el.firstChild !== out.canvas) el.replaceChildren(out.canvas);
         // The page's own size in CSS px — a zoom must not change it — which is
         // what the column lays out and what `naturalSize` learns from this page.
-        size = out.size;
+        // The module drew at `state.z` device pixels per page unit; the sheet
+        // lays pages out in page units.
+        size = [out.width / state.z, out.height / state.z];
     } else {
         el.innerHTML = out;
         if (structSel) showInk(structSel, structOp);

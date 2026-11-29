@@ -129,6 +129,17 @@ impl Gpu {
             })
             .await
             .map_err(|e| format!("no GPU device: {e}"))?;
+        // Neither of these throws — a device that is gone cannot — so both are
+        // one line in the console. A page that is black with nothing said is
+        // exactly what these two cover: a refused command, or a lost device.
+        device.on_uncaptured_error(std::sync::Arc::new(|e| {
+            web_sys::console::error_1(&JsValue::from_str(&format!("gpu: {e}")));
+        }));
+        device.set_device_lost_callback(|reason, message| {
+            web_sys::console::error_1(&JsValue::from_str(&format!(
+                "gpu lost: {reason:?}: {message}"
+            )));
+        });
         let renderer = vello::Renderer::new(
             &device,
             vello::RendererOptions {
@@ -181,6 +192,28 @@ impl Gpu {
     /// Rasterise `scene` at `w`×`h` device pixels and put it on `page`'s
     /// canvas.
     pub fn draw(
+        &mut self,
+        page: u32,
+        canvas: &HtmlCanvasElement,
+        scene: &vello::Scene,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        // What wgpu refuses is reported asynchronously and, unasked, goes
+        // nowhere useful: a page that stays black. Everything the draw does is
+        // inside one scope, and whatever it caught is said out loud.
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let out = self.draw_page(page, canvas, scene, w, h);
+        let refused = scope.pop();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(e) = refused.await {
+                web_sys::console::error_1(&JsValue::from_str(&format!("gpu draw refused: {e}")));
+            }
+        });
+        out
+    }
+
+    fn draw_page(
         &mut self,
         page: u32,
         canvas: &HtmlCanvasElement,
@@ -391,12 +424,41 @@ impl Gpu {
             // COPY_SRC is for `probe()` only: it reads the texture back to say
             // whether a black page is a page that was never drawn or a copy
             // that never landed.
+            // RENDER_ATTACHMENT is for the clear below.
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Paper, once, from here: a page is white before there is any ink on
+        // it, and saying so is this module's job — vello is asked to paint the
+        // page, not to be the reason it is not black. It also makes a page that
+        // still comes out black unambiguous: the texture was cleared, so what
+        // went wrong is the copy onto the canvas, not the drawing.
+        let mut clear = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("page paper"),
+            });
+        drop(clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("page paper"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        self.queue.submit(Some(clear.finish()));
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("page blit"),
             layout: &self.bind_layout,
