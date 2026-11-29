@@ -20,8 +20,10 @@ pub struct VelloBackend<'a> {
     scene: Scene,
     clip_paths: Vec<(BezPath, FillRule, Option<usize>)>,
     cache: &'a mut Cache<OutlineBuilder>,
-    /// How many clip layers are currently open on the scene.
-    open_clips: usize,
+    /// How many clip layers are currently open on the scene, outermost first.
+    /// The ids are what lets `set_clip_path` keep a chain that is already open
+    /// open, instead of pushing it again for every draw.
+    open_chain: Vec<usize>,
     /// The rectangle `render_page` sized the page to, in the scene's own
     /// pixels. Whoever rasterises the scene needs it: a vello scene carries no
     /// size of its own, and the page is drawn at the origin.
@@ -208,7 +210,7 @@ impl<'a> VelloBackend<'a> {
             scene: Scene::new(),
             clip_paths: vec![],
             cache,
-            open_clips: 0,
+            open_chain: Vec::new(),
             view_box: RectF::default(),
             stats: SceneStats::default(),
         }
@@ -237,10 +239,10 @@ impl<'a> VelloBackend<'a> {
     }
 
     fn pop_clips(&mut self) {
-        for _ in 0..self.open_clips {
+        for _ in 0..self.open_chain.len() {
             self.scene.pop_layer();
         }
-        self.open_clips = 0;
+        self.open_chain.clear();
     }
 
     /// Cut everything drawn from here on to `clip_path` and its ancestors.
@@ -248,25 +250,44 @@ impl<'a> VelloBackend<'a> {
     /// Every link of the chain has to be pushed: a producer that ends a clip
     /// stack with the sheet rect would otherwise let the innermost link — the
     /// sheet — win, and paint a shading across the whole page.
+    ///
+    /// The layers stay open between draws, and only the difference from what is
+    /// already open is pushed: a page asks for the same clip thousands of times
+    /// in a row, and re-pushing the whole chain per draw is what made vello's
+    /// encoded scene too big to rasterise (page 0 of leica.pdf: 27 838 draws ×
+    /// 4 links = 60 382 clip layers, and the frame came back with the texture
+    /// untouched; the same page with one link per draw painted).
     fn set_clip_path(&mut self, clip_path: Option<usize>) {
-        self.pop_clips();
         let mode = clip_mode();
-        if mode == ClipMode::None {
-            return;
-        }
-        let chain = self.clip_chain(clip_path);
+        let chain = if mode == ClipMode::None {
+            Vec::new()
+        } else {
+            self.clip_chain(clip_path)
+        };
         let Some(&outer) = chain.first() else {
+            self.pop_clips();
             return;
         };
         self.stats.clip_depth = self.stats.clip_depth.max(chain.len() as u64);
         let links: Vec<usize> = match mode {
             ClipMode::All | ClipMode::Bbox => chain.clone(),
-            ClipMode::Huge => vec![outer],
-            ClipMode::Outer => vec![outer],
+            ClipMode::Huge | ClipMode::Outer => vec![outer],
             ClipMode::Inner => vec![*chain.last().expect("not empty")],
             ClipMode::None => return,
         };
-        for id in links {
+        // What is open and what is wanted, longest common prefix kept.
+        let mut common = 0;
+        while common < self.open_chain.len()
+            && common < links.len()
+            && self.open_chain[common] == links[common]
+        {
+            common += 1;
+        }
+        for _ in common..self.open_chain.len() {
+            self.scene.pop_layer();
+        }
+        self.open_chain.truncate(common);
+        for &id in &links[common..] {
             let (path, fill_rule, _) = &self.clip_paths[id];
             let style = match fill_rule {
                 FillRule::EvenOdd => Fill::EvenOdd,
@@ -302,12 +323,72 @@ impl<'a> VelloBackend<'a> {
                 }
                 _ => self.scene.push_clip_layer(style, Affine::IDENTITY, path),
             }
-            self.open_clips += 1;
+            self.open_chain.push(id);
         }
     }
     pub fn finish(mut self) -> Scene {
         self.pop_clips();
         self.scene
+    }
+
+    /// DEBUG (`?maxdraws` bisect): when this draw is the last one the prefix
+    /// asked for, say what it is. A page that paints up to `n` draws and comes
+    /// back navy — not white — at `n + 1` has one draw that costs the whole
+    /// frame, and this names it.
+    fn say_killer(&self, what: &str, transform: Transform2F, clip: Option<usize>, ink: RectF) {
+        let n = max_draws();
+        if n == 0 || self.stats.draws != n {
+            return;
+        }
+        let t = &transform;
+        let finite = [
+            t.m11(), t.m12(), t.m13(),
+            t.m21(), t.m22(), t.m23(),
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        let mut s = format!(
+            "gpu killer draw {n} is a {what}: ink x {:.2}..{:.2} y {:.2}..{:.2}, ctm [{:.4} {:.4} {:.4} {:.4} {:.3} {:.3}] finite {finite}",
+            ink.origin().x(), ink.lower_right().x(),
+            ink.origin().y(), ink.lower_right().y(),
+            t.m11(), t.m12(), t.m21(), t.m22(), t.m13(), t.m23(),
+        );
+        for id in self.clip_chain(clip) {
+            let Some((path, rule, _)) = self.clip_paths.get(id) else { continue };
+            let bb = path.bounding_box();
+            let (mut els, mut bad, mut huge) = (0u32, 0u32, 0u32);
+            let mut check = |p: vello::kurbo::Point| {
+                if !(p.x.is_finite() && p.y.is_finite()) {
+                    bad += 1;
+                } else if p.x.abs() > 1.0e5 || p.y.abs() > 1.0e5 {
+                    huge += 1;
+                }
+            };
+            for el in path.elements() {
+                use vello::kurbo::PathEl;
+                els += 1;
+                match *el {
+                    PathEl::MoveTo(p) | PathEl::LineTo(p) => check(p),
+                    PathEl::QuadTo(a, b) => {
+                        check(a);
+                        check(b);
+                    }
+                    PathEl::CurveTo(a, b, c) => {
+                        check(a);
+                        check(b);
+                        check(c);
+                    }
+                    PathEl::ClosePath => {}
+                }
+            }
+            s.push_str(&format!(
+                " | clip {id} {rule:?}: x {:.2}..{:.2} y {:.2}..{:.2}, {els} el(s), {bad} non-finite, {huge} huge (bb {:.1} {:.1} {:.1} {:.1} {})",
+                bb.x0, bb.x1, bb.y0, bb.y1,
+                bb.x0, bb.y0, bb.x1, bb.y1,
+                bb.is_finite(),
+            ));
+        }
+        log::warn!("{s}");
     }
 
     /// Whether this draw is past the prefix the host asked for (`?maxdraws`):
@@ -327,6 +408,15 @@ impl<'a> VelloBackend<'a> {
         self.stats.images += 1;
         SceneStats::note(
             &mut self.stats.ink,
+            transform_box(
+                transform,
+                RectF::new(Vector2F::new(0.0, 0.0), Vector2F::new(1.0, 1.0)),
+            ),
+        );
+        self.say_killer(
+            "image",
+            transform,
+            clip,
             transform_box(
                 transform,
                 RectF::new(Vector2F::new(0.0, 0.0), Vector2F::new(1.0, 1.0)),
@@ -481,6 +571,7 @@ impl<'a> Backend for VelloBackend<'a> {
             &mut self.stats.ink,
             transform_box(transform, outline.bounds()),
         );
+        self.say_killer("path", transform, clip, transform_box(transform, outline.bounds()));
 
         let transform = transform_to_affine(transform);
         if let Some(fill) = mode.fill() {
