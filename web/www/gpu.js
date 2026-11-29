@@ -25,6 +25,9 @@ let device = null;
 let scale = 1;
 /** Why the last pass failed, when the module threw instead of reporting. */
 let failure = null;
+/** `?gputest=1`: log what the device and the drawn texture are, and put a
+ *  magenta frame on a canvas of its own. For a page that comes out black. */
+let GPUTEST = false;
 
 const encoder = new TextEncoder();
 
@@ -53,7 +56,28 @@ export async function start(wasmUrl) {
     memory = probe.memory();
     probe.free();
     adopt(bridge());
+    // What the device turned out to be, always: one line, and the first thing
+    // to look at when a page is not what was expected.
+    GPUTEST = new URLSearchParams(location.search).has("gputest");
+    console.log(`gpu: ${device.info()}`);
+    if (GPUTEST) demoCanvas();
     return true;
+}
+
+/** `?gputest=1`: a magenta frame in the corner of the page, drawn by the same
+ *  device through the same surface path a page takes — no vello, no blit. */
+function demoCanvas() {
+    const canvas = document.createElement("canvas");
+    canvas.title = "gpu selftest: magenta means the surface and the present work";
+    canvas.style.cssText =
+        "position:fixed;top:8px;right:8px;width:120px;height:40px;z-index:99;border:1px solid #e0346b";
+    document.body.append(canvas);
+    try {
+        device.demo(canvas, 120, 40);
+        console.log("gpu demo: presented a magenta frame");
+    } catch (e) {
+        console.log(`gpu demo failed: ${e.message || e}`);
+    }
 }
 
 /** One `u32`, live. */
@@ -125,7 +149,13 @@ function bridge() {
 
         /** The page onto a canvas: `[width, height]` in device pixels, or null
          *  when the page could not be built. Synchronous — see `start`. */
-        pdf_page_draw: (viewer, page, canvas) => viewer.draw(page, canvas, scale),
+        pdf_page_draw: (viewer, page, canvas) => {
+            const size = viewer.draw(page, canvas, scale);
+            if (GPUTEST && size) {
+                device.probe().then((p) => console.log(`gpu probe page ${page + 1}: ${p}`));
+            }
+            return size;
+        },
         pdf_page_release: (viewer, page) => viewer.release(page),
 
         pdf_num_pages: (viewer) => viewer.num_pages(),

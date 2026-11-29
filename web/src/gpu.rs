@@ -409,3 +409,188 @@ impl Gpu {
         });
     }
 }
+
+// --- diagnostics ---------------------------------------------------------
+//
+// A page can come out black for two reasons that look identical from outside:
+// vello wrote nothing into the texture, or the copy onto the canvas never
+// landed. `probe()` separates them — it reads the texture vello drew into —
+// and `demo()` tests the surface and the present on their own, with no vello
+// and no blit in the way. Neither runs in an ordinary page.
+
+/// Where `probe()` samples the page, as fractions of its width and height: the
+/// corners and the middle, so a blank page and a page drawn in one corner read
+/// differently.
+const PROBE_AT: [f32; 3] = [0.0, 0.5, 1.0];
+
+/// The bytes a `copy_texture_to_buffer` row takes for a 4-texel block: 16. The
+/// copy is asked for 256, the alignment the spec requires of a row.
+const PROBE_ROW: u32 = 256;
+
+/// The page key `demo()` uses: no page has it, and nothing releases it.
+pub const DEMO_PAGE: u32 = u32::MAX - 1;
+
+impl Gpu {
+    /// What this device is and what the canvases took, in one line for the
+    /// console.
+    pub fn info(&self) -> String {
+        let info = self.adapter.get_info();
+        let mut slots: Vec<String> = self
+            .slots
+            .iter()
+            .map(|(page, s)| format!("{page}:{:?}/{:?}", s.config.format, s.config.alpha_mode))
+            .collect();
+        slots.sort();
+        format!(
+            "{} ({} {:?}) target {:?} slots [{}]",
+            info.name,
+            info.backend,
+            info.device_type,
+            self.target.as_ref().map(|t| (t.w, t.h)),
+            slots.join(" ")
+        )
+    }
+
+    /// A magenta frame on `canvas`: the surface, the present, and nothing
+    /// else. If this lands and a page does not, the fault is in what is drawn,
+    /// not in what is drawn on.
+    pub fn demo(
+        &mut self,
+        page: u32,
+        canvas: &HtmlCanvasElement,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        let (w, h) = (w.max(1), h.max(1));
+        if canvas.width() != w || canvas.height() != h {
+            canvas.set_width(w);
+            canvas.set_height(h);
+        }
+        self.slot(page, canvas, w, h)?;
+        let slot = self.slots.get(&page).expect("just made");
+        let frame = match slot.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                slot.surface.configure(&self.device, &slot.config);
+                return Ok(());
+            }
+            other => return Err(format!("no frame to draw on: {other:?}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("demo"),
+            });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("demo"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 1.0,
+                        g: 0.0,
+                        b: 1.0,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    /// Copy nine 4×4 blocks of the page vello last drew into a buffer to read
+    /// back. `None` before the first draw: there is no page yet.
+    pub fn probe(&self) -> Option<(wgpu::Buffer, u32, u32)> {
+        let target = self.target.as_ref()?;
+        let (w, h) = (target.w, target.h);
+        let blocks = PROBE_AT.len() as u32 * PROBE_AT.len() as u32;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe"),
+            size: (PROBE_ROW * 4 * blocks) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("probe"),
+            });
+        let mut i = 0u32;
+        for fy in PROBE_AT {
+            for fx in PROBE_AT {
+                let x = ((w.saturating_sub(4)) as f32 * fx) as u32;
+                let y = ((h.saturating_sub(4)) as f32 * fy) as u32;
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: (i * PROBE_ROW * 4) as u64,
+                            bytes_per_row: Some(PROBE_ROW),
+                            rows_per_image: Some(4),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: 4,
+                        height: 4,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                i += 1;
+            }
+        }
+        self.queue.submit(Some(encoder.finish()));
+        Some((buffer, w, h))
+    }
+}
+
+/// Wait for a [`Gpu::probe`] copy to land, and say what it found:
+/// `612x792 [0,0:#ffffffff 306,0:#ffffffff …]`. The only `await` in this
+/// module, and it waits on the browser, not on a document.
+pub async fn probe_read(buffer: wgpu::Buffer, w: u32, h: u32) -> Option<String> {
+    let wait = buffer.slice(..);
+    let read = buffer.slice(..);
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        wait.map_async(wgpu::MapMode::Read, move |_| {
+            let _ = resolve.call0(&JsValue::UNDEFINED);
+        });
+    });
+    wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
+    let data = read.get_mapped_range().ok()?.to_vec();
+    buffer.unmap();
+    let mut out = format!("{w}x{h} [");
+    let mut i = 0usize;
+    for fy in PROBE_AT {
+        for fx in PROBE_AT {
+            let x = ((w.saturating_sub(4)) as f32 * fx) as u32;
+            let y = ((h.saturating_sub(4)) as f32 * fy) as u32;
+            let at = i * (PROBE_ROW as usize) * 4;
+            let px = &data[at..at + 4];
+            out.push_str(&format!(
+                "{x},{y}:#{:02x}{:02x}{:02x}{:02x} ",
+                px[0], px[1], px[2], px[3]
+            ));
+            i += 1;
+        }
+    }
+    out.push(']');
+    Some(out)
+}

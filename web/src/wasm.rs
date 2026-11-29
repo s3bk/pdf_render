@@ -90,6 +90,40 @@ impl GpuDevice {
     pub fn ok(&self) -> bool {
         self.gpu.borrow().is_some()
     }
+
+    /// What the device is and what the canvases took, for the console.
+    pub fn info(&self) -> String {
+        match self.gpu.borrow().as_ref() {
+            Some(gpu) => gpu.info(),
+            None => "the GPU device was released".to_string(),
+        }
+    }
+
+    /// What the texture vello last drew into holds, sampled at nine points of
+    /// the page: `612x792 [0,0:#ffffffff …]`, or `null` before the first draw.
+    /// The one call here that is `async`, because a read-back is the browser's
+    /// work; it holds no document, only the device.
+    pub async fn probe(&mut self) -> Option<String> {
+        let gpu = self.gpu.clone();
+        let (buffer, w, h) = {
+            let borrowed = gpu.borrow();
+            borrowed.as_ref()?.probe()?
+        };
+        crate::gpu::probe_read(buffer, w, h).await
+    }
+
+    /// A magenta frame on `canvas`, which need not be a page's: the surface
+    /// and the present with nothing else in the way.
+    pub fn demo(&mut self, canvas: HtmlCanvasElement, w: u32, h: u32) -> Result<(), JsError> {
+        let gpu = self.gpu.clone();
+        let mut borrowed = gpu.borrow_mut();
+        let Some(inner) = borrowed.as_mut() else {
+            return Err(JsError::new("the GPU device was released"));
+        };
+        inner
+            .demo(crate::gpu::DEMO_PAGE, &canvas, w, h)
+            .map_err(|e| JsError::new(&e))
+    }
 }
 
 #[wasm_bindgen]

@@ -861,7 +861,9 @@ async function renderPage(k, el, mine) {
     let size = null;
     if (out && out.canvas) {
         el.replaceChildren(out.canvas);
-        size = out.size;
+        // Device pixels back to the page's own size: that is what the column
+        // lays out, and what `naturalSize` has to learn from this page.
+        size = [out.width / state.z, out.height / state.z];
     } else {
         el.innerHTML = out;
         if (structSel) showInk(structSel, structOp);
