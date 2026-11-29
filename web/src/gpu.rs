@@ -400,6 +400,21 @@ impl Gpu {
             self.queue.submit(Some(encoder.finish()));
         }
 
+        // vello keeps the image atlas across renders and only re-uploads an
+        // image when its cache entry is marked dirty. The atlas itself is
+        // freed (and remade at 1×1) by any render whose scene has no resource
+        // patches at all — a page of plain filled paths, `rect_test`, the demo
+        // — and the cache does not notice: the image is still "resident", so
+        // nothing is ever uploaded into the new texture and a page that had a
+        // picture comes back without one. `leica.pdf` page 1 lost its photo
+        // exactly this way, on the draw after the rect test. Marking every
+        // image in this scene dirty before the render puts the upload back.
+        for patch in &scene.encoding().resources.patches {
+            if let vello::low_level::vello_encoding::Patch::Image { image, .. } = patch {
+                self.renderer.mark_override_image_dirty(image);
+            }
+        }
+
         self.renderer
             .render_to_texture(
                 &self.device,
