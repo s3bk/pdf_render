@@ -410,7 +410,19 @@ export class GpuDocument {
         // described the panel (see `cssPPI` in the viewer), because a page at
         // 100% is meant to be its real size on the glass.
         const inch = Math.min(Math.max(Number(globalThis.PDF_CSS_PPI) || 96, 24), 1200);
-        const scale = z * (inch / 72) * sharp;
+        // …and the module's scene is not in points. `render::page_bounds`
+        // multiplies the media box by 25.4/72 (`SCALE`): the render space is
+        // millimetres, so a `scale` of s draws an A4 sheet 210·s px wide and
+        // not 595.276·s. That is a factor 72/25.4 short of the "device pixels
+        // per 1/72 inch" its own doc comment promises, and it is why a GPU
+        // page came out 472.5 CSS px wide for A4 — 114 px to the inch where
+        // the panel is 162, a third of its real size, while the SVG path (which
+        // reads the page's millimetres and converts them) was right. The
+        // factor belongs in `pass_scene`; it is here because a `.wasm` cannot
+        // be rebuilt from this side of the wire. `page 1: 210.0x297.0 mm` is
+        // the check: the same page at the same zoom, on any panel.
+        const PT_PER_MM = 72 / 25.4;
+        const scale = z * (inch / 72) * sharp * PT_PER_MM;
         const out = await this.#doc.page(index, canvas, scale);
         this.workerMs = Math.round(performance.now() - t0);
         // Which page the scene line above belongs to: several pages are drawn
