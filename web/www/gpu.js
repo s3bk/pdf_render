@@ -72,6 +72,9 @@ export async function start(wasmUrl, build) {
     // to look at when a page is not what was expected.
     GPUTEST = new URLSearchParams(location.search).has("gputest");
     console.log(`gpu: ${device.info()}`);
+    // Which module this page actually got: the one question a cached entry
+    // document makes impossible to answer from the lines that follow alone.
+    console.log(`gpu build: ${build ?? "unversioned"} (diag ${GPUTEST ? "on" : "off"})`);
     if (GPUTEST) demoCanvas();
     return true;
 }
@@ -101,6 +104,7 @@ function demoCanvas() {
  *  `inner` pushes only the innermost link, and `none` is the control that is
  *  known to paint. */
 async function diagClips(viewer, canvas) {
+    console.log("gpu diag: start");
     // First: the same three plain rectangles, drawn with 0, 1 and 3 clip
     // layers. A blank here is a vello clip layer this device cannot paint,
     // with no page content involved at all; rectangles here and blank there
@@ -263,13 +267,15 @@ function bridge() {
                 p.then((heard) => {
                     console.log(`gpu probe page ${page + 1}: ${heard}`);
                     rect();
+                    // Right after the readback settles, not on a timer: a
+                    // reload, a zoom, or a page that never goes idle must not
+                    // be able to keep the answer out of the log.
+                    if (page === 0) setTimeout(() => diagClips(viewer, canvas), 0);
                 }).catch((e) => {
                     console.log(`gpu probe failed: ${e && e.message ? e.message : e}`);
                     rect();
+                    if (page === 0) setTimeout(() => diagClips(viewer, canvas), 0);
                 });
-                // After the probes above have settled: the same page, one
-                // clip mode at a time.
-                if (page === 0) setTimeout(() => diagClips(viewer, canvas), 3000);
             }
             return size;
         },
