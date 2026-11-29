@@ -630,7 +630,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '57';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '58';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the

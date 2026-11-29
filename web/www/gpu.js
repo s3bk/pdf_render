@@ -413,6 +413,15 @@ export class GpuDocument {
         const scale = z * (inch / 72) * sharp;
         const out = await this.#doc.page(index, canvas, scale);
         this.workerMs = Math.round(performance.now() - t0);
+        // Which page the scene line above belongs to: several pages are drawn
+        // one after another on load, and the module's own line says the size
+        // but not whose. `inch` is the one number a "too small" page turns on —
+        // 96 means the panel was never described, 162 on a 324 ppi 4K.
+        if (out && out.canvas) {
+            const w = out.width / (z * sharp), h = out.height / (z * sharp);
+            console.log(`gpu page ${index + 1}: ${out.width}x${out.height} device px = ` +
+                `${w.toFixed(1)}x${h.toFixed(1)} css px at z ${z} (inch ${inch}, sharp ${sharp.toFixed(2)})`);
+        }
         if (out && out.canvas) {
             // The module's `[width, height]` are device pixels; the column
             // needs the page's own size in CSS px, which a zoom must not change
