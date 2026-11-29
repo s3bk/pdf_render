@@ -12,6 +12,25 @@ const PAGE_ALL = 0xffffffff;
 /** …and this is "not a page number either: the table of contents". */
 export const OUTLINE_ALL = 0xfffffffe;
 export const STRUCTURE_ALL = 0xfffffffd;
+/** The structure pass focused on page `n`: the pass numbers below
+ *  `STRUCTURE_ALL` name a page, so a host that already carries a `u32` can ask
+ *  for the graph of the page it is on without a new argument. */
+const structureAt = (n) => (STRUCTURE_ALL - 1 - n) >>> 0;
+
+/** Above this, the structure pane keeps fetching piecemeal: reading a whole
+ *  document costs one request but every byte of it, and only an object graph
+ *  that reaches the whole file is worth that. */
+const WHOLE_FILE_MAX = 96 << 20;
+
+/** How much of that whole file the graph reads per request. The graph's bytes
+ *  are wanted, not needed: in pieces, a render that arrives while they are
+ *  coming can be served between two of them instead of after all of them. */
+const WHOLE_CHUNK = 2 << 20;
+
+/** What `structure()` answers when a render was asked for while it was
+ *  fetching: not the graph, and not a failure — the pane asks again when the
+ *  reader is quiet. A plain object, because it crosses `postMessage`. */
+export const DEFERRED = Object.freeze({ deferred: true });
 
 let mod = null;
 /** Two `u32` out-parameters in the module's memory, allocated once. */
@@ -37,11 +56,16 @@ export async function load(wasmUrl) {
 export function adopt(exports) {
     mod = exports;
     const abi = mod.pdf_abi();
-    if (abi !== 1) throw new Error(`module ABI ${abi}, viewer wants 1`);
+    if (abi !== 1 && abi !== 2) throw new Error(`module ABI ${abi}, viewer wants 1 or 2`);
+    abiVersion = abi;
     outCount = mod.pdf_buf_alloc(4);
     outLen = mod.pdf_buf_alloc(4);
     return mod;
 }
+
+/** What the module answered `pdf_abi`: an ABI 1 module understands every pass
+ *  but a focused one, so the structure pane asks it for the whole document. */
+let abiVersion = 1;
 
 /** A fresh view every time: any allocation may have grown the memory. */
 const u32 = (ptr) => new Uint32Array(mod.memory.buffer, ptr, 1);
@@ -144,10 +168,25 @@ export class Doc {
     #warm = new Map();
     /** One fetch pass at a time; see `#fetch`. */
     #turn = Promise.resolve();
+    /** How many renders have been asked for. The structure pane reads the
+     *  object graph, which is wanted and not needed; a page is needed, so it
+     *  is served first — see `structure`. */
+    #renders = 0;
 
     constructor(source) {
         this.#source = source;
         this.#doc = mod.pdf_doc_new(source.length);
+    }
+
+    /** A render was asked for. Called by every `page`, `prefetch`, `hit`,
+     *  `ops` and `open` pass, and by the worker as soon as such an op is
+     *  queued — a render waiting behind the structure pane's fetches has asked
+     *  for its bytes too, and it should not have to wait for the graph's.
+     *  `structure` sees the number change between two of its fetches and
+     *  stands aside; the pane asks again when the reader is quiet. */
+    renderWanted() {
+        this.#renders++;
+        return this.#renders;
     }
 
     /** Hand the page tables in: one round trip per page, no discovery loop. */
@@ -204,6 +243,7 @@ export class Doc {
 
     /** How many pages, and what that cost. */
     async open() {
+        this.renderWanted();
         // The table has a line for the document itself, so even the first
         // request is complete instead of a discovery round.
         const known = this.#table && this.#table.get(0);
@@ -224,6 +264,7 @@ export class Doc {
      *
      *  Either way the bytes come the same way: ask, fetch, hand in, ask again. */
     async page(index, canvas = null, scale = 1) {
+        this.renderWanted();
         const ink = !!(canvas && mod.pdf_page_draw);
         if (ink && mod.pdf_page_scale) mod.pdf_page_scale(this.#doc, scale);
         // If the sender told us what this page reads, ask for all of it at
@@ -269,17 +310,105 @@ export class Doc {
     }
 
     /** The document's object graph: the trailer, the pages, and every object
-     *  the page tree can reach, with its entries, the references between them
-     *  and who reads each one. One pass over the file, capped rather than
-     *  unbounded — see `structure.rs`. */
-    async structure() {
+     *  those reach, with its entries, the references between them and who
+     *  reads each one. With `page`, the walk follows that page's branch of the
+     *  page tree and that page's own objects — the other pages stay rows in the
+     *  list, unresolved — so the graph of a 968-page book costs about what one
+     *  page costs. Without it, every page is read: capped rather than
+     *  unbounded, see `structure.rs`. */
+    async structure(page) {
         if (!this.#doc) return null;
-        await this.#settle(STRUCTURE_ALL);
-        const ptr = mod.pdf_structure(this.#doc, outLen);
+        // A render is wanted and the graph is not: the graph stands aside at
+        // every fetch, and the pane asks again when the reader is quiet. What
+        // has been fetched stays in `#have`, so asking again resumes instead
+        // of restarting.
+        const seen = this.#renders;
+        // The graph reaches nearly every object in the document, and a round of
+        // "fetch what is missing, ask again" costs a request and a restart of
+        // the walk: a 968-page book took thirty of them. So the file's side is
+        // read in one go first — one request instead of a discovery loop — and
+        // the walk then runs over bytes that are already here. A local file
+        // owes nothing, and a huge file keeps the old, incremental way. In
+        // pieces, though: a page that is asked for while they are coming is
+        // served between two of them.
+        const size = this.#source.length;
+        if (size > 0 && size <= WHOLE_FILE_MAX) {
+            for (let start = 0; start < size; start += WHOLE_CHUNK) {
+                if (this.#renders !== seen) return DEFERRED;
+                const len = Math.min(WHOLE_CHUNK, size - start);
+                const missing = this.#missing([[start, len]]);
+                if (missing.length) await this.#fetch(missing);
+            }
+        }
+        // An ABI 1 module does not know focused passes: asking it for one would
+        // be asking it for page four billion. It gets the whole document, which
+        // is what it used to do anyway.
+        const pass = page == null || abiVersion < 2 ? STRUCTURE_ALL : structureAt(page);
+        // The same 32-round loop as `#settleWith`, written out because each
+        // round is another chance for a render to arrive. The JSON is read
+        // synchronously off the pass that wanted nothing more: between that
+        // call and the reading of it nothing may run, or the numbers would be
+        // someone else's.
+        for (let round = 0; round < 32; round++) {
+            if (this.#renders !== seen) return DEFERRED;
+            u32(outCount)[0] = 0;
+            const need = this.#ranges(mod.pdf_page_needs(this.#doc, pass, outCount),
+                "the structure could not be read");
+            if (need === null) {
+                const ptr = mod.pdf_structure(this.#doc, outLen);
+                const len = u32(outLen)[0];
+                if (!ptr || !len) throw new Error(this.#lastError() || "the structure could not be read");
+                return JSON.parse(takeText(ptr, len));
+            }
+            await this.#fetch(need);
+        }
+        throw new Error("the structure did not settle in 32 rounds");
+    }
+
+    /** The operators that painted inside a rectangle of page `index`.
+     *
+     *  `rect` is `[x0, y0, x1, y1]` in the page's **device** pixels — the space
+     *  `page()` drew the canvas in — and `scale` is the same device pixels per
+     *  page unit it was drawn at, so every operator can be placed where the
+     *  canvas shows it.
+     *
+     *  This is a second render, into a recorder instead of a renderer, so it
+     *  costs one page pass; the page turn itself never pays for it. Bytes come
+     *  the usual way: ask, fetch, ask again. */
+    async hit(index, rect, scale = 1) {
+        if (!this.#doc) return null;
+        this.renderWanted();
+        await this.#settleWith(index,
+            () => mod.pdf_hit_needs(this.#doc, index, rect[0], rect[1], rect[2], rect[3], scale, outCount),
+            `page ${index + 1}: the hit pass did not settle`);
+        const ptr = mod.pdf_hit(this.#doc, index, outLen);
         const len = u32(outLen)[0];
-        if (!ptr || !len) throw new Error(this.#lastError() || "the structure could not be read");
-        const text = takeText(ptr, len);
-        return JSON.parse(text);
+        if (!ptr || !len) throw new Error(this.#lastError() || "nothing came back from the hit pass");
+        return JSON.parse(takeText(ptr, len));
+    }
+
+    /** Page `index`'s content stream, as numbered operators:
+     *  `{ page, src, ops: [text, …], count, truncated }`. Nothing is drawn —
+     *  this is the pass that says what "op 4121" actually is. */
+    async ops(index) {
+        if (!this.#doc) return null;
+        this.renderWanted();
+        await this.#settleWith(index, () => mod.pdf_ops_needs(this.#doc, index, outCount),
+            `page ${index + 1}: the content stream did not settle`);
+        const ptr = mod.pdf_ops(this.#doc, index, outLen);
+        const len = u32(outLen)[0];
+        if (!ptr || !len) throw new Error(this.#lastError() || `page ${index + 1} has no content stream`);
+        return JSON.parse(takeText(ptr, len));
+    }
+
+    /** One stream object, decoded, as text — so an object in the structure
+     *  pane can be read, not only named. */
+    stream(id, gen) {
+        if (!this.#doc) return "";
+        const ptr = mod.pdf_stream(this.#doc, id, gen, outLen);
+        const len = u32(outLen)[0];
+        if (!ptr) throw new Error(this.#lastError() || "the object is not a stream");
+        return takeText(ptr, len);
     }
 
     /** Start fetching what page `index` will need, without rendering it, so a
@@ -295,6 +424,7 @@ export class Doc {
         if (!known) return Promise.resolve(0);
         const running = this.#warm.get(index);
         if (running) return running;
+        this.renderWanted();
         const before = this.preload.bytes;
         const job = this.#fetch(known, false)
             .then(() => this.preload.bytes - before)
@@ -305,28 +435,42 @@ export class Doc {
 
     /** Run passes until the module stops asking for bytes. */
     async #settle(page) {
-        for (let round = 0; round < 32; round++) {
-            const needs = this.#needs(page);
-            if (needs === null) return;
-            await this.#fetch(needs);
-        }
-        throw new Error(`page ${page}: did not settle in 32 rounds`);
+        await this.#settleWith(page, () => mod.pdf_page_needs(this.#doc, page, outCount),
+            `page ${page}: did not settle in 32 rounds`);
     }
 
-    /** The ranges the module wants, or null when it wants nothing more. */
-    #needs(page) {
-        u32(outCount)[0] = 0;
-        const ptr = mod.pdf_page_needs(this.#doc, page, outCount);
-        const n = u32(outCount)[0];
-        if (n === 0xffffffff) {
-            throw new Error(this.#lastError() || "the document could not be rendered");
+    /** `#settle`, for a pass that is not `pdf_page_needs`: `ask` is the
+     *  pass's own `*_needs` export, which writes the same `[start, len]` table
+     *  to `outCount`. */
+    async #settleWith(page, ask, failed) {
+        for (let round = 0; round < 32; round++) {
+            u32(outCount)[0] = 0;
+            const ptr = ask();
+            const need = this.#ranges(ptr, "the document could not be read");
+            if (need === null) return;
+            await this.#fetch(need);
         }
-        if (n === 0) return null;
+        throw new Error(failed);
+    }
+
+    /** A `[start, len]` table a pass just wrote: `null` when it wants nothing
+     *  more, and the module's own error when the pass failed. */
+    #ranges(ptr, what) {
+        const n = u32(outCount)[0];
+        if (n === 0xffffffff) throw new Error(this.#lastError() || what);
+        if (n === 0 || !ptr) return null;
         const table = new Uint32Array(mod.memory.buffer, ptr, n * 2);
         const ranges = [];
         for (let i = 0; i < n; i++) ranges.push([table[i * 2], table[i * 2 + 1]]);
         mod.pdf_ranges_free(ptr, n);
         return ranges;
+    }
+
+    /** The ranges the module wants, or null when it wants nothing more. */
+    #needs(page) {
+        u32(outCount)[0] = 0;
+        return this.#ranges(mod.pdf_page_needs(this.#doc, page, outCount),
+            "the document could not be rendered");
     }
 
     /** The parts of `ranges` we do not hold yet, as map-able `[start, len]`. */

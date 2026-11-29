@@ -12,8 +12,12 @@
 // The module still has no imports at all (`doc.js` checks that, not trusts it),
 // and a worker has no DOM to reach even in principle.
 
-import { load, Doc, HttpSource, parseTable } from './doc.js';
 import { Sealed } from './seal.js';
+
+// `doc.js` carries the fetch protocol and the ABI, and a module script's URL is
+// its cache key: a browser that holds an older copy would run it beside this
+// build's page. The number is bumped with any change to `doc.js`.
+import { load, Doc, HttpSource, parseTable } from './doc.js?v=78';
 
 let doc = null;
 
@@ -131,10 +135,10 @@ const ops = {
         return { got, ...stats() };
     },
 
-    async structure() {
+    async structure({ page } = {}) {
         if (!doc) return { structure: null };
         const t0 = performance.now();
-        const structure = await doc.structure();
+        const structure = await doc.structure(page);
         console.log(`structure: ${Math.round(performance.now() - t0)} ms`);
         return { structure, ...stats() };
     },
@@ -142,6 +146,18 @@ const ops = {
     async outline() {
         if (!doc) return { entries: [] };
         return { entries: await doc.outline(), ...stats() };
+    },
+
+    /** A page's content stream, numbered: what "op 4121" is. */
+    async content({ index }) {
+        if (!doc) return { ops: null };
+        return { ops: await doc.ops(index), ...stats() };
+    },
+
+    /** One stream object, decoded: the structure pane's "read it". */
+    stream({ id, gen }) {
+        if (!doc) throw new Error('no document');
+        return { text: doc.stream(id, gen) };
     },
 
     /** Hand the page what the sender's table already resolved, without a round
@@ -161,9 +177,16 @@ const ops = {
  *  serialises its own renders; this makes the worker honest about it too. */
 let turn = Promise.resolve();
 
+/** Ops whose bytes are needed now: they preempt the structure pane's. */
+const RENDER_OPS = new Set(['page', 'prefetch', 'content', 'open', 'openLocal']);
+
 self.onmessage = (event) => {
     const { id, op, args } = event.data || {};
     const run = ops[op];
+    // A render queued behind the structure job is a render wanted now; the
+    // structure pass reads this between two of its fetches and stands aside,
+    // so this op starts at once instead of after the whole graph.
+    if (doc && RENDER_OPS.has(op)) doc.renderWanted();
     const job = async () => {
         if (!run) throw new Error(`unknown op ${op}`);
         return await run(args || {});

@@ -17,8 +17,23 @@
 // at the top: the glue is fetched under the same build name as the module, and
 // glue from an older build does not export what this file uses.
 let init, Viewer, GpuDevice, mem_alloc, mem_free, set_clips, set_max_draws;
-import { adopt, Doc, HttpSource, parseTable } from './doc.js';
+import { adopt, Doc, HttpSource, parseTable } from './doc.js?v=78';
 import { Sealed } from './seal.js';
+
+/** A document that is already in memory: every byte of a file the reader
+ *  dropped on the page. `Doc` asks its source for ranges, so the two fields
+ *  and one method are all a source is. */
+class BytesSource {
+    constructor(bytes) {
+        this.bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        this.length = this.bytes.length;
+    }
+
+    /** Bytes `[start, start + len)`. No wire, so nothing can come back short. */
+    async read(start, len) {
+        return this.bytes.subarray(start, Math.min(start + len, this.length));
+    }
+}
 
 /** The module's linear memory; one per module instance, and it never moves —
  *  it only grows, so a view is made per use, never kept. */
@@ -193,12 +208,31 @@ function outText(text, outLen) {
     return ptr;
 }
 
+/** A pass's range table into the module's memory, flat as `[start, len, …]`.
+ *  A pass with nothing left to fetch is a null pointer and a count of 0, the
+ *  same shape `doc.js` reads from the C ABI. */
+function tableOut(table, outCount) {
+    if (!table || table.length === 0) {
+        word(outCount)[0] = 0;
+        return 0;
+    }
+    const ptr = mem_alloc(table.length * 4);
+    new Uint32Array(memory.buffer, ptr, table.length).set(table);
+    word(outCount)[0] = table.length / 2;
+    return ptr;
+}
+
 /** The C ABI's surface, over the wasm-bindgen one. */
 function bridge() {
     return {
         get memory() {
             return memory;
         },
+        // The module behind this surface is the wasm-bindgen one, whose
+        // `viewer_needs` treats a pass number below `STRUCTURE_ONLY` as an
+        // ordinary page. So the shim says ABI 1 and the structure pane falls
+        // back to the whole document; it goes to 2 with the module that knows
+        // focused structure passes.
         pdf_abi: () => 1,
 
         pdf_buf_alloc: (len) => mem_alloc(len),
@@ -239,6 +273,50 @@ function bridge() {
             word(outCount)[0] = table.length / 2;
             return ptr;
         },
+        /** The hit pass, on a click: which operators painted inside a
+         *  rectangle of device pixels. Same handshake as `pdf_page_needs` —
+         *  fetch the table, call again, then read `pdf_hit`. */
+        pdf_hit_needs: (viewer, page, x0, y0, x1, y1, scale, outCount) => {
+            let table;
+            try {
+                table = viewer.hit_needs(page, x0, y0, x1, y1, scale) || null;
+            } catch (e) {
+                failure = e && e.message ? String(e.message) : String(e);
+                word(outCount)[0] = 0xffffffff;
+                return 0;
+            }
+            return tableOut(table, outCount);
+        },
+        pdf_hit: (viewer, page, outLen) => outText(viewer.hit(page), outLen),
+
+        /** The page's own content stream as numbered operators: the pass that
+         *  says what "op 4121" is. */
+        pdf_ops_needs: (viewer, page, outCount) => {
+            let table;
+            try {
+                table = viewer.ops_needs(page) || null;
+            } catch (e) {
+                failure = e && e.message ? String(e.message) : String(e);
+                word(outCount)[0] = 0xffffffff;
+                return 0;
+            }
+            return tableOut(table, outCount);
+        },
+        pdf_ops: (viewer, page, outLen) => outText(viewer.ops(page), outLen),
+
+        /** One stream object, decoded, as text — capped at 256 KiB. */
+        pdf_stream: (viewer, id, gen, outLen) => {
+            let text;
+            try {
+                text = viewer.stream(id, gen);
+            } catch (e) {
+                failure = e && e.message ? String(e.message) : String(e);
+                word(outLen)[0] = 0;
+                return 0;
+            }
+            return outText(text, outLen);
+        },
+
         pdf_ranges_free: (ptr, count) => {
             if (ptr && count !== 0xffffffff) mem_free(ptr, count * 8);
         },
@@ -388,6 +466,30 @@ export class GpuDocument {
         };
     }
 
+    /** A file this device handed over whole: no server, so no table and no
+     *  ranges — the bytes are here and a read is a subarray. Same document,
+     *  same renderer; a file dropped on the page must not be the one case
+     *  that draws in another renderer. */
+    async openLocal({ bytes, fonts }) {
+        const source = new BytesSource(bytes);
+        const doc = new Doc(source);
+        this.#doc = doc;
+        const fontBytes = await doc.fonts(fonts);
+        this.pages = await doc.open();
+        this.length = source.length;
+        return {
+            pages: this.pages,
+            length: this.length,
+            fonts: fontBytes,
+            hasTable: false,
+            tableToc: [],
+            tablePages: 0,
+            bytes: doc.bytes,
+            requests: doc.requests,
+            preload: { ...doc.preload },
+        };
+    }
+
     /** One page drawn onto `canvas` at `z` CSS px per page unit, or — if the
      *  canvas is refused — the SVG string as usual. */
     async page(index, canvas, z) {
@@ -447,6 +549,32 @@ export class GpuDocument {
         return out;
     }
 
+    /** Which operators painted inside `rect` of page `index`.
+     *
+     *  `rect` is `[x0, y0, x1, y1]` in the laid-out page's CSS pixels and
+     *  `ratio` is the canvas's device pixels per CSS pixel (`canvas.width` over
+     *  its on-screen width) — the two numbers a click knows and the module does
+     *  not. From them the render scale is exact, whatever the zoom and the
+     *  panel: device px per page unit = ratio × CSS px per millimetre.
+     *
+     *  The page is rendered a second time, into a recorder; the page turn is
+     *  untouched. */
+    async hit(index, rect, ratio = 1) {
+        if (!this.#doc || !this.#doc.hit) return null;
+        const inch = Math.min(Math.max(Number(globalThis.PDF_CSS_PPI) || 96, 24), 1200);
+        return this.#doc.hit(index, rect.map((v) => v * ratio), ratio * inch / 25.4);
+    }
+
+    /** Page `index`'s content stream, numbered, as `doc.js` describes it. */
+    ops(index) {
+        return this.#doc ? this.#doc.ops(index) : null;
+    }
+
+    /** One stream object, decoded, as text. */
+    stream(id, gen) {
+        return this.#doc ? this.#doc.stream(id, gen) : "";
+    }
+
     prefetch(index) {
         return this.#doc.prefetch(index);
     }
@@ -455,8 +583,13 @@ export class GpuDocument {
         return this.#doc.outline();
     }
 
-    structure() {
-        return this.#doc.structure();
+    structure(page) {
+        // `page` is the focused pass, which only an ABI 2 module understands:
+        // `doc.js` asks this one for the whole document (`bridge` says ABI 1)
+        // and the argument is dropped there. Forwarded anyway, so the day the
+        // GPU module is rebuilt from this tree and says 2, nothing else has to
+        // change.
+        return this.#doc.structure(page);
     }
 
     /** The canvas of `index` has left the document: let the GPU let it go. */

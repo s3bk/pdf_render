@@ -215,6 +215,29 @@ body.busy #progress { opacity: 1; }
 body.busy #progress::before { animation: slide 1.1s ease-in-out infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
 
+/* The hairline says "something is being read"; past half a second that is not
+   an answer — what is being read, and how far along it is, is. Nothing appears
+   for work that finishes quickly: a chip that flickers on every page turn is
+   worse than no chip at all. It never takes the pointer: the thing it reports
+   on must stay usable while it runs. */
+#work {
+    position: fixed; left: 50%; top: .5rem; transform: translateX(-50%);
+    z-index: 60; display: flex; align-items: center; gap: .45rem;
+    max-width: min(80vw, 36rem); padding: .28rem .625rem .28rem .5rem;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: var(--bg, #fff); color: var(--fg);
+    box-shadow: 0 .25rem .75rem rgb(0 0 0 / .12);
+    font-size: .78rem; line-height: 1.2; pointer-events: none;
+}
+#work[hidden] { display: none; }
+#work .spin {
+    flex: 0 0 auto; width: .72rem; height: .72rem; border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#work .wt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
 /* -------------------------------------------------------------- the stage */
 #stage { flex: 1 1 auto; overflow: auto; background: var(--bg-glow); position: relative; }
 .sheet {
@@ -226,10 +249,14 @@ body.busy #progress::before { animation: slide 1.1s ease-in-out infinite; }
    arriving never moves the one above it. Reading is scrolling. */
 #pages { position: relative; flex: 0 0 auto; margin: 0 auto; }
 #pages:empty { display: none; }
+/* The page box is the media box and nothing is drawn on it: no radius, no
+   shadow, no fade, no transform. Everything the viewer adds is outside it —
+   the sheet's backdrop, the gap between pages, the dock. A shadow under the
+   page's edge is a pixel the document did not put there, and a reader
+   comparing a render against a reference sees it. */
 .page {
     position: absolute; left: 0; right: 0; margin: 0 auto;
-    background: #fff; border-radius: 3px; overflow: hidden; line-height: 0;
-    box-shadow: var(--shadow);
+    background: #fff; line-height: 0;
 }
 /* The width/height the script sets is the whole size; the page may not be
    shrunk or stretched by the sheet. */
@@ -237,8 +264,10 @@ body.busy #progress::before { animation: slide 1.1s ease-in-out infinite; }
 /* The GPU renderer's page: the module sets the backing store's pixel size, the
    slot it sits in is the size the column laid out, so CSS stretches nothing. */
 .page canvas { display: block; width: 100%; height: 100%; }
-.page.enter { animation: pagein .19s ease-out both; }
-@keyframes pagein { from { opacity: 0; transform: translateY(7px) } to { opacity: 1; transform: none } }
+/* The media box ends at the page's edge, so its visible boundary is an outline
+   (drawn outside the box) and a gap of the sheet's colour — not a shadow lying
+   on the page's own first rows. */
+.page { outline: 1px solid var(--line); outline-offset: 0; }
 
 /* ----------------------------------------------------------- no document */
 #welcome { position: absolute; inset: 0; display: grid; place-items: center; padding: 1.25rem; }
@@ -341,6 +370,12 @@ body.swap #main { order: 2; }
 }
 .struct-find:focus { border-color: var(--ring); }
 #structlist { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 0 .375rem 1.5rem; }
+/* Four thousand objects is a column of DOM the browser would otherwise lay
+   out and paint in full, on every append: `content-visibility` leaves the
+   blocks off screen unrendered until they are scrolled to, which is what makes
+   building the list in slices cheap instead of merely non-blocking. The
+   intrinsic size keeps the scrollbar honest without measuring them. */
+.st-object, .st-page { content-visibility: auto; contain-intrinsic-size: auto 56px; }
 .struct-sec {
     position: sticky; top: 0; z-index: 1; margin: .5rem 0 .25rem; padding: .3rem .5rem;
     background: var(--bar); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
@@ -363,11 +398,36 @@ body.swap #main { order: 2; }
     font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .st-k { flex: 0 0 auto; color: var(--muted); }
+/* A nested dictionary or array is one line until it is opened. A page's
+   /Resources is four levels of keys, and a reader looking for /Contents
+   should not have to scroll past all of them to find it. */
+.st-map { display: block; }
+.st-map > summary {
+    display: flex; gap: .4rem; padding: .06rem .5rem .06rem 1.35rem;
+    font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    cursor: pointer; list-style: none; border-radius: 5px;
+}
+.st-map > summary::-webkit-details-marker { display: none; }
+.st-map > summary::before {
+    content: "▸"; flex: 0 0 auto; width: .85em; color: var(--faint);
+}
+.st-map[open] > summary::before { content: "▾"; }
+.st-map > summary:hover { background: var(--hover); }
+.st-kids { margin-left: 1.65rem; border-left: 1px solid var(--line); }
+.st-kids > .st-entry, .st-kids > .st-map > summary { padding-left: .4rem; }
+.st-hint { color: var(--faint); }
 .st-v { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .st-v.ref { color: var(--accent); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
 .st-v.ref:hover { text-decoration: underline solid; }
 .st-in { padding: .1rem .5rem .1rem 1.35rem; font-size: 11px; color: var(--faint); }
 .st-in b { font-weight: 600; color: var(--muted); }
+/* A back reference is a way to get there: "read by 3.0" is a door, not a note. */
+.st-in button.st-ref {
+    font: inherit; font-weight: 600; color: var(--accent, #2563eb);
+    background: none; border: 0; padding: 0 .1rem; cursor: pointer;
+    text-decoration: underline; text-underline-offset: 2px;
+}
+.st-in button.st-ref:hover { color: var(--fg); }
 .st-page { display: flex; gap: .4rem; padding: .1rem .5rem; font-size: 12px; }
 .st-page button {
     border: 0; background: transparent; color: var(--accent); cursor: pointer;
@@ -391,6 +451,44 @@ body.swap #main { order: 2; }
     border-radius: 3px;
     box-shadow: 0 0 0 2px #e0346b, 0 0 26px 6px color-mix(in srgb, #e0346b 30%, transparent);
 }
+
+/* The rectangle being dragged on a GPU page: the canvas has no elements to
+   point at, so this is how a region of ink is named. */
+.marquee {
+    position: absolute; pointer-events: none; border-radius: 1px;
+    background: color-mix(in srgb, #e0346b 12%, transparent);
+    box-shadow: 0 0 0 1px #e0346b;
+}
+
+/* What painted under the pointer: the operators, in stream order. */
+#hitpane { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.hp-head {
+    display: flex; align-items: center; gap: .4rem;
+    padding: .3rem .5rem; font-size: 11.5px; color: var(--muted);
+}
+.hp-head b { color: var(--accent); font-weight: 600; }
+.hp-head .hp-btn {
+    border: 0; background: transparent; color: var(--muted); cursor: pointer;
+    padding: 0 .25rem; font: inherit; border-radius: 3px;
+}
+.hp-head .hp-btn:hover { background: var(--hover); color: var(--ink); }
+.hp-head .hp-x { margin-left: auto; font-size: 14px; line-height: 1; }
+#hitlist { max-height: 38vh; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.hp-op { display: flex; gap: .5rem; padding: .05rem .5rem; cursor: pointer; white-space: nowrap; }
+.hp-op:hover { background: var(--hover); }
+.hp-op.sel { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.hp-n { color: var(--faint); min-width: 2.4em; text-align: right; }
+.hp-role { color: var(--accent); min-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+.hp-text { color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.hp-src { color: var(--faint); margin-left: auto; }
+.hp-src:hover { color: var(--accent); text-decoration: underline dotted; }
+#hitstream {
+    max-height: 46vh; overflow: auto; margin: 0; padding: .25rem .5rem .4rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    white-space: pre; color: var(--ink); tab-size: 4;
+}
+#hitstream mark { background: color-mix(in srgb, #e0346b 26%, transparent); color: inherit; }
+.hp-note { color: var(--faint); font-size: 11px; padding: 0 .5rem .25rem; }
 
 @media (max-width: 900px) {
     /* A panel, not a column: the page keeps the width it has. */
@@ -424,6 +522,34 @@ body.swap #main { order: 2; }
 // it will see it. Only the levels that matter, only when asked, and never a
 // console the page did not already have.
 (() => {
+    const line = (level, args) => `${level} ${args.map((a) => {
+        if (typeof a === "string") return a;
+        if (a instanceof Error) return `${a.name}: ${a.message}`;
+        try { return JSON.stringify(a); } catch { return String(a); }
+    }).join(" ")}`;
+
+    // The last lines, kept where a probe can read them without a console:
+    // `document.body.dataset.said`. A page that misbehaves on someone else's
+    // screen is otherwise unobservable from here, and a timing line nobody can
+    // read is not a measurement.
+    const keep = [];
+    const publish = () => {
+        const body = document.body;
+        if (body) body.dataset.said = keep.join("\n");
+    };
+    const remember = (text) => {
+        keep.push(text);
+        while (keep.length > 12) keep.shift();
+        publish();
+    };
+    addEventListener("DOMContentLoaded", publish);
+    // Whatever is logged before the viewer's own script runs is kept too.
+    for (const level of ["log", "info", "warn", "error", "debug"]) {
+        const own = console[level].bind(console);
+        console[level] = (...args) => { own(...args); remember(line(level, args)); };
+    }
+
+    // ?hook=<url>: say everything the console says to that URL, in batches.
     const hook = new URLSearchParams(location.search).get("hook");
     if (!hook) return;
     const said = [];
@@ -438,17 +564,13 @@ body.swap #main { order: 2; }
             .catch(() => {});
     };
     const say = (level, args) => {
-        said.push(`${level} ${args.map((a) => {
-            if (typeof a === "string") return a;
-            if (a instanceof Error) return `${a.name}: ${a.message}`;
-            try { return JSON.stringify(a); } catch { return String(a); }
-        }).join(" ")}`);
+        said.push(line(level, args));
         if (said.length >= 20) { clearTimeout(timer); send(); }
         else if (!timer) timer = setTimeout(send, 700);
     };
     for (const level of ["log", "info", "warn", "error", "debug"]) {
         const own = console[level].bind(console);
-        console[level] = (...args) => { own(...args); say(level, args); };
+        console[level] = (...args) => { own(...args); remember(line(level, args)); say(level, args); };
     }
     addEventListener("error", (e) => say("error", [`${e.message} at ${e.filename}:${e.lineno}`]));
     addEventListener("unhandledrejection", (e) => say("error", [`unhandled: ${e.reason}`]));
@@ -488,6 +610,12 @@ body.swap #main { order: 2; }
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 4H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/>
             <path d="M15 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/>
+        </svg>
+    </button>
+    <button class="icon-btn" id="filebtn" title="open a PDF from this device" aria-label="open a PDF from this device">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+            <path d="M12 11v5M9.5 13.5h5"/>
         </svg>
     </button>
     <button class="icon-btn" id="openbtn" title="open another PDF" aria-label="open another PDF" hidden>
@@ -532,10 +660,20 @@ body.swap #main { order: 2; }
             <h1>Drop a PDF here</h1>
             <p>or <span style="color:var(--accent);font-weight:550">choose a file</span> from this device</p>
             <div class="hint">…or put one in the address bar: <code>?pdf=…</code></div>
-            <input id="file" type="file" accept="application/pdf,.pdf" hidden>
         </div>
     </div>
 </div>
+</div>
+
+<!-- The picker's input lives outside the welcome card: with a document open
+     that card is hidden, and a `click()` on an input inside a hidden subtree
+     is not something a browser promises to honour. -->
+<input id="file" type="file" accept="application/pdf,.pdf" hidden>
+
+<!-- What is taking so long, when something does. See `work.begin`. -->
+<div id="work" hidden role="status" aria-live="polite">
+    <span class="spin" aria-hidden="true"></span>
+    <span class="wt" id="worktext"></span>
 </div>
 
 <aside id="struct" aria-label="document structure" hidden>
@@ -552,6 +690,15 @@ body.swap #main { order: 2; }
     </div>
     <input id="structfind" class="struct-find" type="search" placeholder="filter objects…" spellcheck="false" aria-label="filter objects">
     <div class="st-sel" id="structsel" hidden></div>
+    <div id="hitpane" hidden>
+        <div class="hp-head">
+            <span id="hithead"></span>
+            <button class="hp-btn" id="hitops" hidden title="back to the operators">ops</button>
+            <button class="hp-btn hp-x" id="hitclose" title="clear (Esc)" aria-label="clear the operators">×</button>
+        </div>
+        <div id="hitlist"></div>
+        <div id="hitstream" hidden></div>
+    </div>
     <div id="structlist"></div>
 </aside>
 
@@ -609,7 +756,6 @@ body.swap #main { order: 2; }
 <script type="module">
 import { keyFromFragment } from './seal.js';
 import { resolve as assetUrl } from './assets.js';
-import { Remote } from './remote.js';
 
 // Where the wasm module and the font bundle live, relative to this page, or —
 // in a share — wherever `assets.json` says: those two files are the same in
@@ -630,7 +776,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '61';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '82';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the
@@ -650,6 +796,14 @@ if (!new URLSearchParams(location.search).has('gpu')) {
     }
 }
 const GPU_WASM = `${await assetUrl('pdf_gpu_bg.wasm')}?v=${GPU_BUILD}`;
+// The SVG module is named by a URL that never changes either, and it is a
+// different artifact: the same build number keeps a browser from running
+// yesterday's bytes beside today's page.
+const WASM_V = `${WASM}?v=${GPU_BUILD}`;
+// The worker and the module it imports are named by URLs that never change
+// either, and a module script's URL is its cache key: both carry the build, so
+// a page that reloaded for a new build does not keep an old worker beside it.
+const { Remote } = await import(`./remote.js?v=${GPU_BUILD}`);
 const GPU = { disabled: false, module: null };
 
 /** The GPU renderer, if this browser can have one.
@@ -670,9 +824,27 @@ async function gpuRenderer() {
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage"), pages = $("pages");
+
+/* The zoom, remembered. It is a reading preference and not a property of the
+ * document, so it outlives a reload like the side panels and the theme do:
+ * "page", "width" and "auto" are fits and mean the same thing on a screen of
+ * the same shape, a number is the size the reader chose. Kept as text — a
+ * number through `parseFloat` and back is the same number, and an unreadable
+ * entry falls back to the opening fit rather than to a broken page. */
+const ZOOM_KEY = "pdf-viewer-zoom";
+const SAVED_ZOOM = (() => {
+    try {
+        const s = localStorage.getItem(ZOOM_KEY);
+        if (s === "page" || s === "width" || s === "auto") return s;
+        const n = parseFloat(s);
+        if (Number.isFinite(n) && n >= 0.25 && n <= 6) return n;
+    } catch {}
+    return null;
+})();
+
 const state = {
-    doc: null, page: 0, pages: 0, url: "", length: 0,
-    zoom: "page",       // "page" | "width" | a number
+    doc: null, page: 0, pages: 0, url: "", length: 0, localFile: false,
+    zoom: SAVED_ZOOM || "page",   // "page" | "width" | "auto" | a number
     size: null,         // a page's natural size in CSS px, from its SVG
     sizes: new Map(),   // page index -> natural size, where a page differs
     layout: null,       // the column: every page's top, width and height
@@ -680,6 +852,7 @@ const state = {
     mounting: new Map(),// page index -> the render still running for it
     z: 1,               // what `zoom` worked out to, for the +/- buttons
     busy: false,
+    prefetched: new Set(), // pages whose bytes are already asked for
 };
 
 function say(text) { $("readout").textContent = text; }
@@ -703,6 +876,52 @@ function busy(on) {
     document.body.classList.toggle("busy", state.busy);
 }
 
+/** Work that says what it is doing — but only when it is slow enough to wonder
+ *  about. Nothing appears for the first half second: a chip that flickers on
+ *  every page turn is noise, and the case worth a chip is the one where the
+ *  screen has not changed and the reader is asking why.
+ *
+ *  Several things can be in flight at once (a page, and the structure behind
+ *  it): the chip names the newest, and goes when the last of them is done. It
+ *  is `pointer-events: none` — whatever it reports on stays usable while it
+ *  reports. */
+const works = new Map();            // id -> what that piece of work is doing now
+let workSeq = 0, workTimer = 0, workShown = false;
+
+function workBegin(what) {
+    const id = ++workSeq;
+    works.set(id, what);
+    if (works.size === 1) {
+        workShown = false;
+        clearTimeout(workTimer);
+        workTimer = setTimeout(() => {
+            if (works.has(id)) { workShown = true; workPaint(); }
+        }, 500);
+    }
+    if (workShown) workPaint();
+    return id;
+}
+
+/** What the work with `id` is doing now — "structure: 1200 of 3964 objects". */
+function workSay(id, what) {
+    if (!works.has(id)) return;
+    works.delete(id);
+    works.set(id, what);
+    if (workShown) workPaint();
+}
+
+function workEnd(id) {
+    if (!works.delete(id)) return;
+    if (!works.size) { clearTimeout(workTimer); workTimer = 0; workShown = false; }
+    workPaint();
+}
+
+function workPaint() {
+    const text = [...works.values()].pop() || "";
+    $("worktext").textContent = text;
+    $("work").hidden = !workShown || !text;
+}
+
 // The module is loaded by the worker, not here; the page's own first paint no
 // longer waits for a 2.3 MB wasm compile it will not use on this thread.
 
@@ -723,11 +942,13 @@ async function open(url, startAt = 1) {
     }
     state.doc = null;
     state.url = url;
+    state.localFile = false;
     state.pages = 0;
     resetPages();
     $("title").textContent = nameOf(url);
     document.title = `${nameOf(url)} — PDF`;
     busy(true);
+    const wid = workBegin(`opening ${nameOf(url)}`);
     try {
         say("opening …");
         // The document — the module, the bytes, the drawing — lives in a
@@ -738,21 +959,23 @@ async function open(url, startAt = 1) {
         //
         // Unless the browser has WebGPU: then the page is a canvas, the canvas
         // is this thread's, and the document is opened here instead. Either
-        // way the object handed to `state.doc` has the same surface, and every
-        // failure below leaves the worker to do it.
+        // way the object handed to `state.doc` has the same surface; only a GPU
+        // that cannot start, or a draw that throws, hands the work to the
+        // worker.
+        // The flight is two separate questions and they must not be answered
+        // together: *is there a GPU renderer* (adapter, module, device) and
+        // *does this document open*. Only the first one is about the renderer.
+        // A document that cannot be read — a 404, a server that sends no
+        // `Access-Control-Allow-Origin`, a parse that throws — is read by the
+        // worker over the same network with the same fetch rules, so falling
+        // back there downloads 2.3 MB of SVG module and 1.4 MiB of fonts to
+        // fail at the same URL, and reports the second failure instead of the
+        // first. Only a renderer that could not start, or a draw that throws,
+        // goes to the worker.
         let doc = null, opened = null;
+        let gpu = null;
         try {
-            const gpu = await gpuRenderer();
-            const candidate = new gpu.GpuDocument();
-            opened = await candidate.open({
-                url: new URL(url, location.href).href,
-                key: keyFromFragment(location.hash),
-                fonts: FONTS,
-            });
-            doc = candidate;
-            document.body.dataset.renderer = "webgpu";
-            document.body.removeAttribute("data-gpu");
-            console.log("renderer: webgpu");
+            gpu = await gpuRenderer();
         } catch (e) {
             const why = e && e.message ? String(e.message) : String(e);
             console.log(`renderer: svg (${why})`);
@@ -761,12 +984,43 @@ async function open(url, startAt = 1) {
             // console nobody has open is not a diagnosis.
             document.body.setAttribute("data-gpu", why);
         }
+        if (gpu) {
+            try {
+                const candidate = new gpu.GpuDocument();
+                opened = await candidate.open({
+                    url: new URL(url, location.href).href,
+                    key: keyFromFragment(location.hash),
+                    fonts: FONTS,
+                });
+                doc = candidate;
+                document.body.dataset.renderer = "webgpu";
+                document.body.removeAttribute("data-gpu");
+                console.log("renderer: webgpu");
+            } catch (e) {
+                const why = e && e.message ? String(e.message) : String(e);
+                // Bytes that never arrived are not the renderer's fault, and
+                // the worker's fetch obeys the same rules as this one: say what
+                // the server did instead of retrying it behind a 2.3 MB module.
+                if (/failed to fetch|networkerror|load failed|cors|http \d\d\d\b|\b[45]\d\d\b/i.test(why)) {
+                    console.log(`renderer: webgpu, document not fetched: ${why}`);
+                    document.body.dataset.renderer = "webgpu";
+                    document.body.setAttribute("data-gpu", why);
+                    throw e;
+                }
+                // The device is up and the bytes are here, so it is this module
+                // that cannot read them — which is exactly what the worker is
+                // kept for.
+                console.log(`renderer: svg (${why})`);
+                document.body.dataset.renderer = "svg";
+                document.body.setAttribute("data-gpu", why);
+            }
+        }
         if (!doc) {
             doc = new Remote();
             opened = await doc.open({
                 url: new URL(url, location.href).href,
                 key: keyFromFragment(location.hash),
-                wasm: WASM,
+                wasm: WASM_V,
                 fonts: FONTS,
             });
         }
@@ -793,7 +1047,7 @@ async function open(url, startAt = 1) {
         await show(Math.min(Math.max(1, startAt), state.pages) - 1);
         structureReset();
         refreshToc();
-    } catch (e) { fail(e); } finally { busy(false); }
+    } catch (e) { fail(e); } finally { busy(false); workEnd(wid); }
 }
 
 function fmt(n) {
@@ -810,7 +1064,18 @@ function preloadNeighbours() {
     const doc = state.doc;
     if (!doc || !PRELOAD) return;
     const before = doc.preload.bytes;
-    const jobs = [state.page + 1, state.page - 1, state.page + 2].map((i) => doc.prefetch(i).catch(() => 0));
+    // Five pages either side, nearest first. A page already fetched is not
+    // asked for again, so sitting on one page does not keep re-reading its
+    // neighbours every time the scroll moves a pixel.
+    const jobs = [];
+    for (let d = 1; d <= PRELOAD_SIDE; d++) {
+        for (const i of [state.page + d, state.page - d]) {
+            if (i < 0 || i >= state.pages || state.prefetched.has(i)) continue;
+            state.prefetched.add(i);
+            jobs.push(doc.prefetch(i).catch(() => { state.prefetched.delete(i); return 0; }));
+        }
+    }
+    if (!jobs.length) return;
     Promise.all(jobs).then((got) => {
         const bytes = doc.preload.bytes - before;
         if (bytes > 0) console.log(`preloaded neighbours: ${fmt(bytes)} in ${got.filter(Boolean).length} page(s)`);
@@ -842,7 +1107,15 @@ const PROVISIONAL = () => [8.5 * cssPPI(), 11 * cssPPI()];   // letter, until a 
  *  The two are the difference between a sharp page and an upscaled one. */
 const LAYOUT_LOG = new URLSearchParams(location.search).has("layout");
 const GAP = 18;                   // px between two pages, whatever the zoom
-const KEEP = 2;                   // pages either side of the reader kept rendered
+/** How many pages past the glass are rendered: one before the first visible
+ *  page and one after the last, so the page a flick is heading for is already
+ *  drawn when its edge arrives. */
+const KEEP = 1;
+/** How many pages of *bytes* either side are fetched ahead: five. Bytes, not
+ *  renders — a page whose bytes are here still renders in one pass when it is
+ *  reached, and a page the reader jumps to from the contents is often three or
+ *  four away. */
+const PRELOAD_SIDE = 5;
 
 /** Natural size of page `k`, in CSS px. */
 function naturalSize(k) {
@@ -927,6 +1200,7 @@ function resetPages() {
     pages.textContent = "";
     state.mounted.clear();
     state.mounting.clear();
+    state.prefetched.clear();
     state.sizes.clear();
     state.size = null;
     state.layout = null;
@@ -953,21 +1227,61 @@ function mount(k) {
     return run;
 }
 
-/** The page under the reader first, then the ones a flick of the wheel will
- *  reach; anything further off goes back to being reserved space. */
+/** The pages whose slot is on the glass, as `[first, last]` — the ones the
+ *  reader can actually see, which is what "render the visible pages" means.
+ *  The slots are an ordered array of tops, so this is a binary search and a
+ *  walk, not a scan of every page in the book. */
+function visibleRange() {
+    const L = state.layout;
+    if (!L || !L.tops.length) return [state.page, state.page];
+    const top = stage.scrollTop - pages.offsetTop;
+    const bottom = top + stage.clientHeight;
+    let lo = 0, hi = L.tops.length - 1, first = L.tops.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (L.tops[mid] + L.hs[mid] > top) { first = mid; hi = mid - 1; } else lo = mid + 1;
+    }
+    let last = first;
+    while (last + 1 < L.tops.length && L.tops[last + 1] < bottom) last++;
+    return [first, last];
+}
+
+/** Every page the viewer is drawing right now: the ones on the glass, and one
+ *  past either edge of it. */
+function wantedRange() {
+    const n = state.pages;
+    if (!n) return [state.page, state.page];
+    const [first, last] = visibleRange();
+    // The scroll can be a frame behind the page that was asked for — a jump
+    // sets the page and then moves the scroll — and the page the reader
+    // asked for is never the one that gets dropped.
+    if (state.page < first - KEEP || state.page > last + KEEP) {
+        return [Math.max(0, state.page - KEEP), Math.min(n - 1, state.page + KEEP)];
+    }
+    return [Math.max(0, first - KEEP), Math.min(n - 1, last + KEEP)];
+}
+
+function wanted(k) {
+    const [lo, hi] = wantedRange();
+    return k >= lo && k <= hi;
+}
+
+/** Keep in the DOM exactly the pages the reader is looking at, plus one on
+ *  each side; everything else goes back to being reserved space.
+ *
+ *  A page is kept while any part of it is on the glass — unmounting the one
+ *  above as soon as its successor is two thirds in leaves a blank slot where
+ *  the reader can still see it, which reads as a page that vanished. */
 function mountAround() {
-    const k = state.page;
-    mount(k);
-    mount(k + 1); mount(k + 2);
-    mount(k - 1); mount(k - 2);
+    const [lo, hi] = wantedRange();
+    for (let k = lo; k <= hi; k++) mount(k);
     for (const [key, el] of [...state.mounted]) {
-        if (Math.abs(key - k) > KEEP) {
-            el.remove();
-            state.mounted.delete(key);
-            // The GPU keeps a surface per page canvas: once the element is gone
-            // the surface is dead weight.
-            if (state.doc && state.doc.release) state.doc.release(key);
-        }
+        if (key >= lo && key <= hi) continue;
+        el.remove();
+        state.mounted.delete(key);
+        // The GPU keeps a surface per page canvas: once the element is gone
+        // the surface is dead weight.
+        if (state.doc && state.doc.release) state.doc.release(key);
     }
 }
 
@@ -976,12 +1290,13 @@ async function renderPage(k, el, mine) {
     if (mine !== gen || !doc) return;
     // Scrolled away while this page waited for the module: keep the slot, skip
     // the work, and drop the element so coming back mounts it afresh.
-    if (Math.abs(k - state.page) > KEEP || state.mounted.get(k) !== el) {
+    if (state.mounted.get(k) !== el || !wanted(k)) {
         if (state.mounted.get(k) === el) { el.remove(); state.mounted.delete(k); }
         return;
     }
     const before = doc.bytes, beforeRequests = doc.requests;
     const t0 = performance.now();
+    const wid = workBegin(`page ${k + 1}: drawing`);
     // The GPU renderer draws onto a canvas of the page's own; the SVG one hands
     // back a document. `doc.ink` says which this document is.
     const canvas = doc.ink ? document.createElement("canvas") : null;
@@ -1014,6 +1329,8 @@ async function renderPage(k, el, mine) {
             return;
         }
         fail(e); return;
+    } finally {
+        workEnd(wid);
     }
     const t1 = performance.now();
     if (mine !== gen || state.doc !== doc || state.mounted.get(k) !== el) return;
@@ -1112,6 +1429,9 @@ function updateChrome() {
     clearTimeout(chromeTimer);
     chromeTimer = setTimeout(() => {
         try {
+            // A file from the disk has no URL to put in the address bar: the
+            // link would be a name that nothing can fetch.
+            if (state.localFile) return;
             const query = new URLSearchParams(location.search);
             query.set("pdf", state.url);
             query.set("page", String(state.page + 1));
@@ -1262,16 +1582,28 @@ function redrawMounted() {
     }
 }
 
-function zoomBy(factor) {
-    state.zoom = Math.min(6, Math.max(0.25, state.z * factor));
+/** Remember the zoom for the next load. Cheap and idempotent: it is written
+ *  when the reader changes it, never when a fit merely works a number out, so
+ *  a `page` fit stays `page` instead of hardening into the size it fitted. */
+function saveZoom() {
+    try {
+        localStorage.setItem(ZOOM_KEY, typeof state.zoom === "number" ? String(state.zoom) : state.zoom);
+    } catch {}
+}
+
+/** The one way the zoom is changed: set it, keep it, put it in force. */
+function zoomTo(mode) {
+    state.zoom = mode;
+    saveZoom();
     fit();
 }
+
+function zoomBy(factor) { zoomTo(Math.min(6, Math.max(0.25, state.z * factor))); }
 function zoomCycle() {
-    if (state.zoom === "auto") state.zoom = "page";
-    else if (state.zoom === "page") state.zoom = "width";
-    else if (state.zoom === "width") state.zoom = 1;
-    else state.zoom = "auto";
-    fit();
+    zoomTo(state.zoom === "auto" ? "page"
+        : state.zoom === "page" ? "width"
+        : state.zoom === "width" ? 1
+        : "auto");
 }
 
 // --- the screen dialog ---------------------------------------------------
@@ -1732,7 +2064,7 @@ addEventListener("keydown", (e) => {
         case "End": show(state.pages - 1); break;
         case "+": case "=": zoomBy(1.15); break;
         case "-": case "_": zoomBy(1 / 1.15); break;
-        case "0": state.zoom = "page"; fit(); break;
+        case "0": zoomTo("page"); break;
         case "f": zoomCycle(); break;
         case "t": sideOpen = !sideOpen; applySide(); break;
         case "s": structOpen = !structOpen; applyStruct(); break;
@@ -1765,6 +2097,8 @@ const structPanel = $("struct"), structList = $("structlist");
 let structOpen = true;
 let structSide = "right";
 let structJson = null;              // the parsed graph, once read
+let structReading = false;          // a read is in flight
+let structFiltered = false;         // the list is showing a filtered subset
 let structBy = new Map();           // object id -> its node
 let structRows = new Map();         // object id -> its block in the list
 let structSel = null;               // the object selected, if any
@@ -1781,7 +2115,9 @@ function applyStruct(save = true) {
     structPanel.hidden = !structOpen;
     $("structbtn").setAttribute("aria-expanded", String(structOpen));
     if (save) try { localStorage.setItem(STRUCT_KEY, structOpen ? "1" : "0"); } catch {}
-    if (structOpen) ensureStructure();
+    // Opening the panel — which drawing a rectangle also does — must not start
+    // a whole-document read in the middle of the reader's gesture.
+    if (structOpen) scheduleStructure(); else clearTimeout(structTimer);
 }
 $("structbtn").onclick = () => { structOpen = !structOpen; applyStruct(); };
 $("structclose").onclick = () => { structOpen = false; applyStruct(); $("structbtn").focus(); };
@@ -1813,6 +2149,8 @@ function structNote(text) {
 /** Forget the graph of the document that was open. */
 function structureReset() {
     structJson = null;
+    structDraw++;                  // any build still running is for the old file
+    structFiltered = false;
     structBy = new Map();
     structRows = new Map();
     structSel = null;
@@ -1820,51 +2158,159 @@ function structureReset() {
     structList.textContent = "";
     const sel = $("structsel");
     if (sel) sel.hidden = true;
-    if (structOpen) ensureStructure();
+    if (structOpen) scheduleStructure();
 }
 
-/** Read the graph once, queued with the page renders: the module works on one
- *  document at a time and renders one thing at a time. */
-function ensureStructure() {
+/** Read the graph once, off the reader's path.
+ *
+ *  Two things made this the freeze Sebastian hit. It started on its own — the
+ *  panel is open by default, and drawing a rectangle opens it too — and it did
+ *  its work in one go: a synchronous walk of every object in the file, then
+ *  four thousand DOM blocks built without once letting go of the thread. Now
+ *  it waits for a quiet moment (`scheduleStructure`), and the listing is built
+ *  in slices (`drawStructure`) so input is served between them. */
+let structTimer = 0, structWait = 0;
+
+function busyNow() {
+    return !!hitDrag || state.busy || state.mounting.size > 0 || !state.doc;
+}
+
+function scheduleStructure(delay = 900) {
+    clearTimeout(structTimer);
+    if (!structOpen || structJson || structReading) return;
+    structTimer = setTimeout(tryStructure, delay);
+}
+
+function tryStructure() {
+    structTimer = 0;
+    if (!structOpen || structJson || structReading) return;
+    // Something else is happening: wait for it. Not forever, though — a reader
+    // who keeps scrolling still gets the panel filled in, and the slices make
+    // that cheap.
+    if (busyNow() && structWait < 8000) {
+        structWait += 500;
+        scheduleStructure(500);
+        return;
+    }
+    structWait = 0;
+    ensureStructure();
+}
+
+async function ensureStructure() {
     const doc = state.doc;
-    if (!doc) { if (!structList.childElementCount) structNote("no document"); return Promise.resolve(); }
-    if (structJson) return Promise.resolve();
+    if (!doc) { if (!structList.childElementCount) structNote("no document"); return; }
+    if (structJson || structReading) return;
+    structReading = true;
     structList.textContent = "";
     structNote("reading the structure …");
     const mine = gen;
-    const run = renderTurn.then(async () => {
+    const wid = workBegin("structure: reading the graph");
+    let again = false;
+    try {
+        // Let this frame's paint and any waiting input happen first: on the
+        // renderer that draws on this thread, the structure pass is a
+        // synchronous walk of the whole file, and it starts here.
+        await new Promise((r) => setTimeout(r, 0));
         if (mine !== gen || state.doc !== doc) return;
         let json = null;
-        try { json = await doc.structure(); } catch (e) { console.log(`structure: ${e.message || e}`); }
+        const t0 = performance.now();
+        try { json = await doc.structure(state.page); } catch (e) { console.log(`structure: ${e.message || e}`); }
+        // A page was asked for while the graph was coming: the page was served
+        // first (`doc.js` stands aside between two of its fetches) and the
+        // graph is read when the reader is quiet again — not now, not never.
+        if (json && json.deferred) {
+            again = true;
+            if (mine === gen && state.doc === doc) structNote("reading the structure … (the page comes first)");
+            return;
+        }
+        // How long the graph took and how big it came out: the pane is the one
+        // wait a reader sees without asking for anything, so it stays known.
+        document.body.dataset.structure =
+            `${Math.round(performance.now() - t0)} ms, ${json ? json.objects.length : 0} object(s)` +
+            `${json && json.capped ? ", capped" : ""}` +
+            `${json && json.log ? ` — ${json.log}` : ""}`;
         if (mine !== gen || state.doc !== doc) return;
         if (!json) { structList.textContent = ""; structNote("the structure could not be read."); return; }
         structJson = json;
         structBy = new Map(json.objects.map((o) => [o.id, o]));
-        drawStructure();
+        await drawStructure(wid, mine);
         console.log(`structure: ${json.objects.length} object(s)${json.capped ? ", capped" : ""}`);
-    });
-    renderTurn = run.catch(() => {});
-    return run;
+    } finally {
+        structReading = false;
+        workEnd(wid);
+        if (again) scheduleStructure(400);
+    }
 }
 
-/** One entry of a dictionary or array: `key  value`, the value a link when it
- *  is a reference. */
-function entryRow(e) {
-    const row = document.createElement("div");
-    row.className = "st-entry";
+/** The entries of one object folded back into a tree.
+ *
+ *  The backend writes one row per entry and names it by path — "/Resources",
+ *  "/Resources/Font", "/Resources/Font/F1", "/MediaBox/0" — with a row of its
+ *  own for each container. A dictionary is a map, so it is drawn as one: every
+ *  level below the object's own entries is a `<details>`, shut until someone
+ *  opens it. */
+function structureTree(entries) {
+    const root = { name: "", kids: new Map(), value: null, ref: null };
+    for (const e of entries || []) {
+        const raw = String(e.k == null ? "" : e.k);
+        const path = raw === "" ? [""] : raw.replace(/^\//, "").split("/");
+        let node = root;
+        for (let i = 0; i < path.length; i++) {
+            let kid = node.kids.get(path[i]);
+            if (!kid) {
+                kid = { name: path[i], kids: new Map(), value: null, ref: null };
+                node.kids.set(path[i], kid);
+            }
+            if (i === path.length - 1) { kid.value = e.v; kid.ref = e.r || null; }
+            node = kid;
+        }
+    }
+    return root;
+}
+
+/** One row of an entry: `key  value`, the value a link when it is a reference. */
+function entryRow(name, value, ref, tag = "div", cls = "st-entry") {
+    const row = document.createElement(tag);
+    row.className = cls;
     const k = document.createElement("span");
     k.className = "st-k";
-    k.textContent = e.k;
+    k.textContent = name;
     const v = document.createElement("span");
-    v.className = e.r ? "st-v ref" : "st-v";
-    v.textContent = e.v;
-    v.title = e.v;
-    if (e.r) {
-        v.dataset.ref = e.r;
-        v.onclick = (ev) => { ev.stopPropagation(); selectObject(e.r, null); };
+    v.className = ref ? "st-v ref" : "st-v";
+    v.textContent = value == null ? "" : value;
+    v.title = v.textContent;
+    if (ref) {
+        v.dataset.ref = ref;
+        v.onclick = (ev) => { ev.stopPropagation(); selectObject(ref, null); };
     }
     row.append(k, v);
     return row;
+}
+
+/** The rows of `node` into `into`: a leaf is a row, a container is a shut
+ *  `<details>` whose summary says what it holds. */
+function entryRows(node, into) {
+    for (const kid of node.kids.values()) {
+        const name = kid.name ? `/${kid.name}` : "";
+        if (kid.kids.size) {
+            const det = document.createElement("details");
+            det.className = "st-map";
+            // The backend's word for a container is bare ("<< >>", "[3]"); the
+            // count it now holds is the useful thing to say on a shut row.
+            const was = String(kid.value || "");
+            const hint = was.startsWith("<<") ? `<< ${kid.kids.size} >>`
+                : was.startsWith("[") ? `[${kid.kids.size}]`
+                : was;
+            det.append(entryRow(name, hint, null, "summary", "st-entry"));
+            const box = document.createElement("div");
+            box.className = "st-kids";
+            entryRows(kid, box);
+            det.appendChild(box);
+            into.appendChild(det);
+        } else {
+            into.appendChild(entryRow(name, kid.value, kid.ref));
+        }
+    }
 }
 
 function objectBlock(node, title) {
@@ -1889,21 +2335,44 @@ function objectBlock(node, title) {
     head.append(num, kind, label);
     if (node.id) head.onclick = () => selectObject(node.id, null);
     block.appendChild(head);
-    for (const e of node.entries || []) block.appendChild(entryRow(e));
+    entryRows(structureTree(node.entries), block);
     if (node.in && node.in.length) {
         const back = document.createElement("div");
         back.className = "st-in";
         back.append("read by ");
-        const b = document.createElement("b");
-        b.textContent = node.in.join(", ");
-        back.append(b);
+        // Each one is a link to the object that reads this, which is how a
+        // reader gets from a shared picture or font to the things using it.
+        for (const ref of node.in) {
+            const link = document.createElement("button");
+            link.type = "button";
+            link.className = "st-ref";
+            link.textContent = ref;
+            link.title = `go to object ${ref}`;
+            // Ids in the pane are dotted ("19.0") and the entry rows carry
+            // them that way too, but a stream read wants "19 0": try the pane's
+            // own spelling first and the spaced one after.
+            link.onclick = () => selectObject(
+                structRows.has(ref) ? ref : ref.replace(".", " "), null);
+            back.append(link, " ");
+        }
         block.appendChild(back);
     }
     return block;
 }
 
-function drawStructure() {
+/** Build the listing, a few blocks at a time.
+ *
+ *  Four thousand object blocks is seconds of DOM built in one go, and a viewer
+ *  that cannot repaint for seconds cannot be scrolled, clicked or zoomed
+ *  either. The work is the same; it is handed back to the browser between
+ *  slices, so a rectangle can be drawn while the list fills in, and the chip
+ *  says how far it has got. */
+const STRUCT_SLICE = 8;            // ms of building before yielding
+let structDraw = 0;                // which build is current
+
+async function drawStructure(wid = 0, mine = gen) {
     const json = structJson;
+    const me = ++structDraw;
     structList.textContent = "";
     structRows = new Map();
     if (!json) return;
@@ -1914,10 +2383,21 @@ function drawStructure() {
     structList.appendChild(trailer);
     structList.appendChild(objectBlock({ kind: "trailer", label: json.root ? `root ${json.root}` : "", entries: json.trailer }, "trailer"));
 
+    // Everything below goes in slices: the page rows, then the objects.
+    let frag = document.createDocumentFragment(), since = performance.now();
+    const breathe = async (done, total) => {
+        structList.appendChild(frag);
+        frag = document.createDocumentFragment();
+        workSay(wid, `structure: ${done} of ${total} objects`);
+        await new Promise((r) => setTimeout(r, 0));
+        return me === structDraw && mine === gen;
+    };
+
     const pagesSec = document.createElement("div");
     pagesSec.className = "struct-sec";
     pagesSec.textContent = `pages (${json.pages.length})`;
     structList.appendChild(pagesSec);
+    let n = 0;
     for (const p of json.pages) {
         const row = document.createElement("div");
         row.className = "st-page";
@@ -1933,15 +2413,30 @@ function drawStructure() {
             id.style.cursor = "pointer";
             id.onclick = () => selectObject(p.id, null);
         }
-        structList.appendChild(row);
+        frag.appendChild(row);
+        if (performance.now() - since > STRUCT_SLICE) {
+            since = performance.now();
+            if (!await breathe(0, json.objects.length)) return;
+        }
+        n++;
     }
+    structList.appendChild(frag);
+    frag = document.createDocumentFragment();
 
     const objs = document.createElement("div");
     objs.className = "struct-sec";
     objs.textContent = `objects (${json.objects.length}${json.capped ? ", capped" : ""})`;
     structList.appendChild(objs);
-    const frag = document.createDocumentFragment();
-    for (const node of json.objects) frag.appendChild(objectBlock(node));
+    since = performance.now();
+    let done = 0;
+    for (const node of json.objects) {
+        frag.appendChild(objectBlock(node));
+        done++;
+        if (performance.now() - since > STRUCT_SLICE) {
+            since = performance.now();
+            if (!await breathe(done, json.objects.length)) return;
+        }
+    }
     structList.appendChild(frag);
 
     filterStructure();
@@ -1949,18 +2444,32 @@ function drawStructure() {
 }
 
 /** Keep only the objects whose text mentions the query, and the entries that
- *  do; a block with no surviving entry is dropped with them. */
+ *  do; a block with no surviving entry is dropped with them. A match inside a
+ *  shut map opens the maps above it — the row is no answer if it cannot be
+ *  seen — and clearing the query shuts them again. */
 function filterStructure() {
     const q = ($("structfind").value || "").trim().toLowerCase();
+    // No query and nothing ever hidden: the listing as built is the answer,
+    // and walking four thousand blocks to say so is work on every rebuild.
+    if (!q && !structFiltered) return;
+    structFiltered = !!q;
+    for (const det of structList.querySelectorAll("details.st-map")) det.open = false;
     let shown = 0;
     for (const [id, block] of structRows) {
         const head = block.querySelector(".st-head");
         const headText = (id + " " + (head ? head.textContent : "")).toLowerCase();
-        let any = headText.includes(q);
+        const headHit = !q || headText.includes(q);
+        let any = headHit;
         for (const row of block.querySelectorAll(".st-entry")) {
-            const hit = !q || row.textContent.toLowerCase().includes(q) || headText.includes(q);
-            row.hidden = !hit;
-            if (hit) any = true;
+            if (!q) { row.hidden = false; continue; }
+            const hit = row.textContent.toLowerCase().includes(q);
+            row.hidden = !hit && !headHit;
+            if (hit) {
+                any = true;
+                for (let up = row.parentElement; up && up !== block; up = up.parentElement) {
+                    if (up.tagName === "DETAILS") up.open = true;
+                }
+            }
         }
         block.hidden = !any;
         if (any) shown++;
@@ -1995,6 +2504,21 @@ function describeSel() {
     const b = add(structSel, "st-num");
     b.style.fontWeight = "600";
     if (structOp != null) add(` · op ${structOp}`);
+    // The object's bytes, when it has any: a stream is a claim a reader can
+    // check, and the hit list's "op 4121" is only useful if op 4121 can be read.
+    if (state.doc && typeof state.doc.stream === "function") {
+        const btn = document.createElement("button");
+        btn.className = "hp-btn";
+        btn.style.font = "inherit";
+        btn.style.border = "0";
+        btn.style.background = "transparent";
+        btn.style.color = "var(--muted)";
+        btn.style.cursor = "pointer";
+        btn.textContent = " · stream";
+        btn.title = "read this object's stream, decoded";
+        btn.onclick = () => readObjectStream(structSel);
+        el.append(btn);
+    }
     if (structRes) {
         add(" · font ");
         const f = add(structRes, "st-num");
@@ -2105,9 +2629,316 @@ pages.addEventListener("click", (e) => {
     const res = target.getAttribute("data-res");
     const by = target.getAttribute("data-by");
     if (!structOpen) { structOpen = true; applyStruct(); }
-    ensureStructure();
+    // The graph may still be building — the block is selected by
+    // `drawStructure` as soon as it exists; this only nudges the read.
+    scheduleStructure(0);
     selectObject(id, Number.isFinite(op) ? op : null, res, by);
 });
+
+// --- what painted under the pointer --------------------------------------
+//
+// An SVG page is a tree of elements, so a click names its own operator (the
+// `data-op` above). A GPU page is one canvas: there is nothing to point at,
+// so the answer comes from the module. A click asks about a few CSS pixels
+// around the point, a drag about the rectangle it drew — and either way the
+// page is rendered a second time, into a recorder that reports every operator
+// whose ink lands there. On the click only: a page turn never pays for it.
+
+const hitPane = $("hitpane"), hitList = $("hitlist"), hitStream = $("hitstream");
+const hitHead = $("hithead"), hitOpsBtn = $("hitops");
+let hitPage = null;        // which page the list is about, 0-based
+let hitRatio = 1;          // its canvas: device pixels per CSS pixel
+let hitPageSrc = null;     // the page's own content stream, "id gen"
+let hitAsk = 0;            // the newest question wins
+let hitOps_ = [];          // the ops of the current answer, in stream order
+let hitDrag = null;        // { page, canvas, base, w, h, x0, y0, x, y, el }
+
+/** Can this document answer "what painted here"? Only a canvas renderer can,
+ *  and only when the module grew the exporter. */
+function hitOn() {
+    const doc = state.doc;
+    return !!(doc && doc.ink && typeof doc.hit === "function");
+}
+
+function hitTarget(e) {
+    if (!hitOn() || !(e.target instanceof Element)) return null;
+    const page = e.target.closest(".page");
+    const canvas = page && page.querySelector("canvas");
+    return canvas ? { page, canvas } : null;
+}
+
+pages.addEventListener("pointerdown", (e) => {
+    // Touch drags scroll the column; a box needs a mouse or a pen.
+    if (e.button !== 0 || e.pointerType === "touch") return;
+    const at = hitTarget(e);
+    if (!at) return;
+    const base = at.canvas.getBoundingClientRect();
+    hitDrag = {
+        page: at.page, canvas: at.canvas, base,
+        w: base.width, h: base.height,
+        x0: e.clientX - base.left, y0: e.clientY - base.top,
+        x: e.clientX - base.left, y: e.clientY - base.top,
+        el: null, moved: false,
+    };
+});
+
+/** The rectangle a drag has drawn so far, clamped to the page; a click gets a
+ *  few pixels of slack, so a hairline is not missed between two strokes. */
+function dragRect(d) {
+    let x0 = Math.min(d.x0, d.x), x1 = Math.max(d.x0, d.x);
+    let y0 = Math.min(d.y0, d.y), y1 = Math.max(d.y0, d.y);
+    if (x1 - x0 < 6) { x0 -= 3; x1 += 3; }
+    if (y1 - y0 < 6) { y0 -= 3; y1 += 3; }
+    const clamp = (v, hi) => Math.max(0, Math.min(hi, v));
+    return [clamp(x0, d.w), clamp(y0, d.h), clamp(x1, d.w), clamp(y1, d.h)];
+}
+
+window.addEventListener("pointermove", (e) => {
+    if (!hitDrag) return;
+    const d = hitDrag;
+    d.x = e.clientX - d.base.left;
+    d.y = e.clientY - d.base.top;
+    if (!d.moved && Math.hypot(d.x - d.x0, d.y - d.y0) < 4) return;
+    d.moved = true;
+    if (!d.el) {
+        d.el = document.createElement("div");
+        d.el.className = "marquee";
+        d.page.appendChild(d.el);
+    }
+    const r = dragRect(d);
+    Object.assign(d.el.style, {
+        left: `${r[0]}px`, top: `${r[1]}px`,
+        width: `${Math.max(r[2] - r[0], 1)}px`, height: `${Math.max(r[3] - r[1], 1)}px`,
+    });
+});
+
+window.addEventListener("pointerup", () => {
+    const d = hitDrag;
+    hitDrag = null;
+    if (!d) return;
+    if (d.el) d.el.remove();
+    const r = dragRect(d);
+    if (r[2] - r[0] < 1 || r[3] - r[1] < 1) return;
+    askHit(d.page, d.canvas, r);
+});
+window.addEventListener("pointercancel", () => {
+    if (hitDrag && hitDrag.el) hitDrag.el.remove();
+    hitDrag = null;
+});
+
+/** Ask the module what painted inside `rect` — CSS px on `page`. */
+async function askHit(pageEl, canvas, rect) {
+    const doc = state.doc;
+    const k = Number(pageEl.dataset.page) - 1;
+    if (!doc || !canvas || !(k >= 0) || typeof doc.hit !== "function") return;
+    const seen = canvas.getBoundingClientRect().width;
+    const ratio = seen > 0 ? canvas.width / seen : 1;
+    const ask = ++hitAsk;
+    hitPage = k; hitRatio = ratio; hitOps_ = [];
+    if (!structOpen) { structOpen = true; applyStruct(); }
+    hitPane.hidden = false;
+    hitStream.hidden = true;
+    hitList.hidden = false;
+    hitOpsBtn.hidden = true;
+    hitList.textContent = "";
+    hitHead.textContent = `page ${k + 1}: reading…`;
+    const wid = workBegin(`page ${k + 1}: finding what painted there`);
+    try {
+        const out = await doc.hit(k, rect, ratio);
+        if (ask !== hitAsk) return;
+        showHit(k, out, pageEl);
+    } catch (e) {
+        if (ask !== hitAsk) return;
+        hitHead.textContent = `page ${k + 1}: ${e && e.message ? e.message : e}`;
+    } finally {
+        workEnd(wid);
+    }
+}
+
+/** Put the union box on the page, in CSS px from the page's own corner. */
+function showHitBox(pageEl, box, ratio) {
+    for (const el of document.querySelectorAll(".inkbox")) el.remove();
+    if (!box || !pageEl) return;
+    const mark = document.createElement("div");
+    mark.className = "inkbox";
+    mark.style.left = `${box[0] / ratio - 2}px`;
+    mark.style.top = `${box[1] / ratio - 2}px`;
+    mark.style.width = `${Math.max((box[2] - box[0]) / ratio + 4, 2)}px`;
+    mark.style.height = `${Math.max((box[3] - box[1]) / ratio + 4, 2)}px`;
+    pageEl.appendChild(mark);
+}
+
+/** The answer: the union box on the page, the operators in the panel, each
+ *  one numbered as its own stream numbers it. */
+function showHit(k, out, pageEl) {
+    const ops = (out && out.ops) || [];
+    hitOps_ = ops;
+    hitHead.textContent = "";
+    const b = document.createElement("b");
+    b.textContent = String(ops.length);
+    hitHead.append(b, ` op(s) on page ${k + 1}`);
+    if (out && out.truncated) hitHead.append(" · truncated");
+    showHitBox(pageEl, out && out.box, hitRatio);
+    hitList.textContent = "";
+    if (!ops.length) {
+        const note = document.createElement("div");
+        note.className = "hp-note";
+        note.textContent = "nothing painted inside that box.";
+        hitList.appendChild(note);
+        return;
+    }
+    for (const e of ops) {
+        const row = document.createElement("div");
+        row.className = "hp-op";
+        row.dataset.n = String(e.n);
+        const n = document.createElement("span");
+        n.className = "hp-n";
+        n.textContent = String(e.n);
+        const role = document.createElement("span");
+        role.className = "hp-role";
+        role.textContent = e.role || "";
+        const text = document.createElement("span");
+        text.className = "hp-text";
+        text.textContent = e.text || "";
+        text.title = e.text || "";
+        const src = document.createElement("span");
+        src.className = "hp-src";
+        src.textContent = e.src ? e.src : "";
+        if (e.src) src.title = `stream ${e.src} — click to read it`;
+        src.onclick = (ev) => { ev.stopPropagation(); readStream(k, e.src, []); };
+        row.append(n, role, text, src);
+        row.onclick = () => {
+            for (const other of hitList.querySelectorAll(".hp-op.sel")) other.classList.remove("sel");
+            row.classList.add("sel");
+            readStream(k, e.src, ops.filter((o) => o.src === e.src).map((o) => o.op));
+        };
+        hitList.appendChild(row);
+    }
+}
+
+/** The stream an operator lives in, numbered, with the hit operators marked.
+ *
+ *  A page's own contents are the one stream the module can number without
+ *  drawing (`pdf_ops`); a Form XObject's operators are numbered inside its own
+ *  stream, which is shown as the text it is — the operators can be read there,
+ *  and the hit list above already names the ones that painted. */
+async function readStream(k, src, marks) {
+    const doc = state.doc;
+    if (!doc) return;
+    hitPane.hidden = false;
+    hitStream.hidden = false;
+    hitList.hidden = true;
+    hitOpsBtn.hidden = false;
+    hitStream.textContent = "reading…";
+    hitStream.textContent = "";
+    try {
+        if (typeof doc.ops === "function") {
+            const page = await doc.ops(k);
+            if (page && (!src || page.src === src)) {
+                hitPageSrc = page.src;
+                hitStream.textContent = "";
+                renderNumbered(page, new Set(marks));
+                hitStream.prepend(noteLine(`page ${k + 1} contents · object ${page.src}` +
+                    (page.truncated ? " · truncated" : "")));
+                return;
+            }
+        }
+        const [id, gen] = src ? src.split(" ").map(Number) : [0, 0];
+        if (!id) throw new Error("no stream to read");
+        const text = await doc.stream(id, gen);
+        hitStream.textContent = "";
+        renderRaw(text);
+        hitStream.prepend(noteLine(`object ${id} ${gen}` +
+            (marks.length ? ` · hit operators ${marks.join(", ")}` : "") +
+            ` · operators of a form are numbered inside it`));
+    } catch (e) {
+        hitStream.textContent = String(e && e.message ? e.message : e);
+    }
+}
+
+function noteLine(text) {
+    const note = document.createElement("div");
+    note.className = "hp-note";
+    note.textContent = text;
+    return note;
+}
+
+/** Numbers and operator text, one per line — as text, with an element only
+ *  for the operators that painted, because a page is 20 000 lines. */
+function renderNumbered(page, marks) {
+    const ops = page.ops || [];
+    const width = String(ops.length).length;
+    const frag = document.createDocumentFragment();
+    let run = "";
+    let first = null;
+    for (let i = 0; i < ops.length; i++) {
+        const line = `${String(i).padStart(width, " ")}  ${ops[i]}`;
+        if (marks.has(i)) {
+            if (run) { frag.append(run); run = ""; }
+            const m = document.createElement("mark");
+            m.textContent = line;
+            frag.append(m, "\n");
+            if (!first) first = m;
+        } else {
+            run += line + "\n";
+        }
+    }
+    if (run) frag.append(run);
+    hitStream.appendChild(frag);
+    if (first) first.scrollIntoView({ block: "center" });
+}
+
+function renderRaw(text) {
+    const pre = document.createElement("div");
+    pre.className = "hp-raw";
+    pre.textContent = text;
+    hitStream.appendChild(pre);
+}
+
+function clearHit() {
+    hitAsk++;
+    hitPage = null; hitPageSrc = null; hitOps_ = [];
+    hitPane.hidden = true;
+    hitOpsBtn.hidden = true;
+    hitStream.hidden = true;
+    hitList.hidden = false;
+    hitList.textContent = "";
+    hitHead.textContent = "";
+    for (const el of document.querySelectorAll(".inkbox")) el.remove();
+}
+
+$("hitclose").onclick = clearHit;
+hitOpsBtn.onclick = () => {
+    hitStream.hidden = true;
+    hitList.hidden = false;
+    hitOpsBtn.hidden = true;
+};
+window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !hitPane.hidden && document.activeElement !== $("structfind")) clearHit();
+});
+
+/** Read one object's stream from the structure pane, so that "this is a
+ *  stream" is a claim a reader can check. */
+async function readObjectStream(id) {
+    const doc = state.doc;
+    if (!doc || typeof doc.stream !== "function") return;
+    const [num, gen] = id.split(" ").map(Number);
+    if (!num) return;
+    if (!structOpen) { structOpen = true; applyStruct(); }
+    hitPage = state.page; hitPageSrc = null;
+    hitStream.hidden = false;
+    hitList.hidden = true;
+    hitOpsBtn.hidden = false;
+    hitStream.textContent = "reading…";
+    try {
+        const text = await doc.stream(num, gen || 0);
+        hitStream.textContent = "";
+        renderRaw(text);
+        hitStream.prepend(noteLine(`object ${id} · decoded stream`));
+    } catch (e) {
+        hitStream.textContent = String(e && e.message ? e.message : e);
+    }
+}
 
 applyStruct(false);
 
@@ -2116,7 +2947,15 @@ applyStruct(false);
 const card = $("card"), file = $("file");
 card.addEventListener("click", () => file.click());
 card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); file.click(); } });
-file.addEventListener("change", () => { if (file.files[0]) openLocal(file.files[0]); });
+file.addEventListener("change", () => {
+    const f = file.files && file.files[0];
+    file.value = "";                 // the same file again must fire `change` again
+    if (f) openLocal(f);
+});
+// The picker is not only for an empty viewer: with a document open, a local
+// file was the one thing the bar could not do — a PDF on the reader's disk,
+// next to a PDF on a server. The card's input is the same input.
+$("filebtn").onclick = () => { file.value = ""; file.click(); };
 
 // A local file cannot be range-fetched without a server, so a drop reads it
 // whole and hands it over in one piece: same module, one request's worth.
@@ -2131,6 +2970,7 @@ stage.addEventListener("drop", async (e) => {
 
 async function openLocal(f) {
     busy(true);
+    const wid = workBegin(`opening ${f.name}`);
     try {
         // The bytes cross to the worker as a transfer, not a copy: the file the
         // reader dropped is a whole document, and nothing on this thread needs
@@ -2140,13 +2980,45 @@ async function openLocal(f) {
         if (state.doc) state.doc.free();
         state.doc = null;
         resetPages();
-        // No server: the worker is handed the whole file and asks for nothing.
-        const doc = new Remote();
-        const opened = await doc.openLocal({ bytes, wasm: WASM, fonts: FONTS });
+        // The same two questions as a URL, and the same rule: a renderer that
+        // cannot start hands the work to the worker, but a file sitting in this
+        // device's memory is read by whichever renderer the machine can run, and
+        // a GPU that is there draws it.
+        let doc = null, opened = null, gpu = null;
+        try {
+            gpu = await gpuRenderer();
+        } catch (e) {
+            const why = e && e.message ? String(e.message) : String(e);
+            console.log(`renderer: svg (${why})`);
+            document.body.dataset.renderer = "svg";
+            document.body.setAttribute("data-gpu", why);
+        }
+        if (gpu) {
+            try {
+                const candidate = new gpu.GpuDocument();
+                opened = await candidate.openLocal({ bytes, fonts: FONTS });
+                doc = candidate;
+                document.body.dataset.renderer = "webgpu";
+                document.body.removeAttribute("data-gpu");
+                console.log("renderer: webgpu");
+            } catch (e) {
+                const why = e && e.message ? String(e.message) : String(e);
+                console.log(`renderer: svg (${why})`);
+                document.body.dataset.renderer = "svg";
+                document.body.setAttribute("data-gpu", why);
+            }
+        }
+        if (!doc) {
+            // No server: the worker is handed the whole file and asks for
+            // nothing.
+            doc = new Remote();
+            opened = await doc.openLocal({ bytes, wasm: WASM_V, fonts: FONTS });
+        }
         state.length = opened.length;
         state.pages = opened.pages;
         state.doc = doc;
         state.url = f.name;
+        state.localFile = true;
         state.page = 0;
         $("title").textContent = f.name;
         document.title = `${f.name} — PDF`;
@@ -2161,7 +3033,7 @@ async function openLocal(f) {
         await show(0);
         structureReset();
         refreshToc();
-    } catch (e) { fail(e); } finally { busy(false); }
+    } catch (e) { fail(e); } finally { busy(false); workEnd(wid); }
 }
 
 // --- theme ---------------------------------------------------------------
