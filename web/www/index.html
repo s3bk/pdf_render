@@ -279,6 +279,15 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
     background: var(--bar); border-left: 1px solid var(--line);
 }
 #struct[hidden] { display: none; }
+/* Which side the panel takes is the reader's: docked to the right by default,
+   and one button puts it left of the page with the page to its right. The
+   order does the moving, so the DOM — and the focus, and the scroll — stays
+   where it is. */
+#side { order: 0; }
+#main { order: 1; }
+#struct { order: 2; }
+body.swap #struct { order: 1; border-left: 0; border-right: 1px solid var(--line); }
+body.swap #main { order: 2; }
 .struct-find {
     flex: 0 0 auto; height: 28px; margin: 0 .5rem .375rem; padding: 0 .5rem;
     border: 1px solid var(--line); border-radius: 7px; background: var(--field);
@@ -343,6 +352,8 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
         position: fixed; top: 0; bottom: 0; right: 0; width: min(380px, 92vw); z-index: 7;
         box-shadow: var(--shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
     }
+    /* Swapped, the overlay comes in from the other edge. */
+    body.swap #struct { left: 0; right: auto; border-right: 1px solid var(--line); }
 }
 @media (max-width: 720px) {
     #readout { display: none; }
@@ -433,6 +444,11 @@ body.ready #dock { opacity: 1; transform: translateX(-50%); pointer-events: auto
 <aside id="struct" aria-label="document structure" hidden>
     <div class="side-head">
         <span>Structure</span>
+        <button class="icon-btn" id="structswap" title="move the panel to the left" aria-label="swap panel and page">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/>
+            </svg>
+        </button>
         <button class="icon-btn" id="structclose" title="hide structure (s)" aria-label="hide structure">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
         </button>
@@ -1177,8 +1193,13 @@ addEventListener("keydown", (e) => {
 // but "which bytes put this mark here, and what else reads them".
 
 const STRUCT_KEY = "pdf-viewer-structure";
+const STRUCT_SIDE = "pdf-viewer-structure-side";
 const structPanel = $("struct"), structList = $("structlist");
-let structOpen = false;
+// Open by default: the structure is a side panel of the viewer, not a mode you
+// have to find. On a phone it would be the whole screen, so there it starts
+// closed — an explicit choice, once made, is remembered either way.
+let structOpen = true;
+let structSide = "right";
 let structJson = null;              // the parsed graph, once read
 let structBy = new Map();           // object id -> its node
 let structRows = new Map();         // object id -> its block in the list
@@ -1186,7 +1207,11 @@ let structSel = null;               // the object selected, if any
 let structOp = null;                // the op that named it, if a click did
 let structRes = null;               // the font of a clicked glyph, if any
 let structByRef = null;             // the object whose stream placed a clicked XObject
-try { structOpen = localStorage.getItem(STRUCT_KEY) === "1"; } catch {}
+try {
+    const v = localStorage.getItem(STRUCT_KEY);
+    structOpen = v === null ? matchMedia("(min-width: 901px)").matches : v === "1";
+    structSide = localStorage.getItem(STRUCT_SIDE) === "left" ? "left" : "right";
+} catch {}
 
 function applyStruct(save = true) {
     structPanel.hidden = !structOpen;
@@ -1196,6 +1221,22 @@ function applyStruct(save = true) {
 }
 $("structbtn").onclick = () => { structOpen = !structOpen; applyStruct(); };
 $("structclose").onclick = () => { structOpen = false; applyStruct(); $("structbtn").focus(); };
+
+/** Which side the panel is on. The page keeps its width; only the order in the
+ *  row changes, so nothing is refitted and nothing is scrolled. */
+function applyStructSide(save = true) {
+    document.body.classList.toggle("swap", structSide === "left");
+    const b = $("structswap");
+    b.title = structSide === "left" ? "move the panel to the right" : "move the panel to the left";
+    b.setAttribute("aria-pressed", String(structSide === "left"));
+    if (save) try { localStorage.setItem(STRUCT_SIDE, structSide); } catch {}
+}
+$("structswap").onclick = () => {
+    structSide = structSide === "left" ? "right" : "left";
+    applyStructSide();
+    $("structswap").focus();
+};
+applyStructSide(false);
 
 function structNote(text) {
     const div = document.createElement("div");
