@@ -104,37 +104,46 @@ function demoCanvas() {
  *  `inner` pushes only the innermost link, and `none` is the control that is
  *  known to paint. */
 async function diagClips(viewer, canvas) {
-    console.log("gpu diag: start");
+    // Every result also goes into one line at the end, and into the tab
+    // title: these batches arrive out of order and sometimes with lines
+    // missing, and an answer split over nine lines that may not all arrive
+    // is not an answer.
+    const report = [];
+    const say = (s) => {
+        report.push(s);
+        console.log(`gpu diag ${report.length}: ${s}`);
+    };
+    const ink = async () => {
+        const p = device.probe();
+        if (!p) return "no page texture";
+        try {
+            const heard = await p;
+            const m = /ink (\d+)\/(\d+) \(([\d.]+)%\)/.exec(heard);
+            return m ? `${m[3]}%` : heard;
+        } catch (e) {
+            return `probe failed ${e && e.message ? e.message : e}`;
+        }
+    };
+    say("start");
     // First: the same three plain rectangles, drawn with 0, 1 and 3 clip
     // layers. A blank here is a vello clip layer this device cannot paint,
     // with no page content involved at all; rectangles here and blank there
     // means the layers are fine and the clip chain is not.
-    const probes = async (label) => {
-        const p = device.probe();
-        if (!p) return console.log(`gpu cliptest ${label}: no page texture`);
-        try {
-            console.log(`gpu cliptest ${label}: ${await p}`);
-        } catch (e) {
-            console.log(`gpu cliptest ${label} probe failed: ${e && e.message ? e.message : e}`);
-        }
-    };
     for (const v of [0, 1, 2, 3]) {
         try {
             viewer.rect_test_clip(0, canvas, canvas.width, canvas.height, v);
-            await probes(v);
+            say(`cliptest ${v}: ${await ink()}`);
         } catch (e) {
-            console.log(`gpu cliptest ${v} failed: ${e && e.message ? e.message : e}`);
+            say(`cliptest ${v}: failed ${e && e.message ? e.message : e}`);
         }
     }
     for (const mode of ["all", "inner", "none"]) {
         try {
             set_clips(mode);
             const size = viewer.draw(0, canvas, scale);
-            const p = device.probe();
-            const heard = p ? await p : "no page texture";
-            console.log(`gpu diag ${mode}: ${size ? size.join("x") : "no page"}; ${heard}`);
+            say(`${mode}: ${size ? size.join("x") : "no page"} ${await ink()}`);
         } catch (e) {
-            console.log(`gpu diag ${mode} failed: ${e && e.message ? e.message : e}`);
+            say(`${mode}: failed ${e && e.message ? e.message : e}`);
         }
     }
     // Then: the page, cut into prefixes of its draw list, clips on. Ink that
@@ -145,11 +154,9 @@ async function diagClips(viewer, canvas) {
         try {
             set_max_draws(n);
             const size = viewer.draw(0, canvas, scale);
-            const p = device.probe();
-            const heard = p ? await p : "no page texture";
-            console.log(`gpu sweep ${n}: ${size ? size.join("x") : "no page"}; ${heard}`);
+            say(`sweep ${n}: ${size ? size.join("x") : "no page"} ${await ink()}`);
         } catch (e) {
-            console.log(`gpu sweep ${n} failed: ${e && e.message ? e.message : e}`);
+            say(`sweep ${n}: failed ${e && e.message ? e.message : e}`);
         }
     }
     set_max_draws(0);
@@ -160,6 +167,9 @@ async function diagClips(viewer, canvas) {
     } catch (e) {
         // The lines above said why; nothing to add.
     }
+    const text = report.join(" ; ");
+    console.log(`gpu diag report: ${text}`);
+    document.title = `gpu ${text}`;
 }
 
 /** One `u32`, live. */
