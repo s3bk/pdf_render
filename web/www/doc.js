@@ -32,6 +32,17 @@ const WHOLE_CHUNK = 2 << 20;
  *  reader is quiet. A plain object, because it crosses `postMessage`. */
 export const DEFERRED = Object.freeze({ deferred: true });
 
+/** A pass whose bytes lie this far apart — as a share of the file — is not a
+ *  pass of ranges but a scattered read, and is answered by reading from the
+ *  first object it wants to the end of the file in one request. */
+const SCATTER_SHARE = 0.5;
+/** …but only when it wants more than a couple of pieces: two objects at either
+ *  end of the file is still two small requests, not a whole-file read. */
+const SCATTER_MIN = 3;
+/** Where "the end of the file" starts: a pass whose first byte is in the last
+ *  half and whose pieces run past that is a tail read. */
+const TAIL_SHARE = 0.5;
+
 let mod = null;
 /** Two `u32` out-parameters in the module's memory, allocated once. */
 let outCount = 0;
@@ -547,6 +558,33 @@ export class Doc {
         this.#have = out;
     }
 
+    /** Where one pass's missing bytes lie, when asking for them piecemeal is
+     *  the wrong shape of question: `[[0, size]]` for a scattered pass,
+     *  `[[lo, size - lo]]` for one that only wants the end of the file, and
+     *  `null` when the pieces are close enough together that ranges are right.
+     *
+     *  The offsets are the module's own, read out of the cross-reference table
+     *  while it resolved the pass: a document whose objects are all over the
+     *  file makes for a discovery loop — a request per object and a restart of
+     *  the walk between rounds — while one whose objects sit at the end is a
+     *  single read of the end. Both answers are one request instead of several,
+     *  and the bytes in between are what the next pass would have asked for
+     *  anyway. Past `WHOLE_FILE_MAX` a front-scattered pass keeps its ranges:
+     *  a file that big is not read whole to save a round trip. */
+    #spread(missing) {
+        const size = this.#source.length;
+        if (!(size > 0) || size <= WHOLE_MAX || missing.length < SCATTER_MIN) return null;
+        let lo = Infinity, hi = 0;
+        for (const [start, len] of missing) {
+            if (start < lo) lo = start;
+            if (start + len > hi) hi = start + len;
+        }
+        if (hi - lo < size * SCATTER_SHARE) return null;
+        if (lo >= size * TAIL_SHARE) return [[lo, size - lo]];
+        if (size <= WHOLE_FILE_MAX) return [[0, size]];
+        return null;
+    }
+
     /** Every range of one pass, in parallel. They are separate requests —
      *  a browser HTTP/2 connection carries them together — and the module is
      *  told about each as it arrives.
@@ -556,8 +594,10 @@ export class Doc {
      *  prefetch out of the numbers the readout shows for the page itself. */
     #fetch(ranges, cost = true) {
         const run = async () => {
-            const missing = this.#missing(ranges);
+            let missing = this.#missing(ranges);
             if (!missing.length) return;
+            const spread = this.#spread(missing);
+            if (spread) missing = this.#missing(spread);
             if (cost) this.requests++;
             else this.preload.requests++;
             const bodies = await Promise.all(missing.map(async ([start, len]) => {
