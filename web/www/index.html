@@ -373,6 +373,47 @@ body.swap #main { order: 2; }
     * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
 </style>
+<script>
+// ?hook=<url>: say everything the console says to that URL, in batches.
+//
+// A page that is black on someone else's screen is otherwise one line at a
+// time by hand: this puts what the module logged where the person who can read
+// it will see it. Only the levels that matter, only when asked, and never a
+// console the page did not already have.
+(() => {
+    const hook = new URLSearchParams(location.search).get("hook");
+    if (!hook) return;
+    const said = [];
+    let timer = 0;
+    const send = () => {
+        timer = 0;
+        const body = said.splice(0, said.length).join("\n");
+        if (!body) return;
+        // `no-cors` and a plain string: no preflight, and the answer is not
+        // ours to read. A lost batch is a lost batch.
+        fetch(hook, { method: "POST", mode: "no-cors", body, keepalive: true })
+            .catch(() => {});
+    };
+    const say = (level, args) => {
+        said.push(`${level} ${args.map((a) => {
+            if (typeof a === "string") return a;
+            if (a instanceof Error) return `${a.name}: ${a.message}`;
+            try { return JSON.stringify(a); } catch { return String(a); }
+        }).join(" ")}`);
+        if (said.length >= 20) { clearTimeout(timer); send(); }
+        else if (!timer) timer = setTimeout(send, 700);
+    };
+    for (const level of ["log", "info", "warn", "error", "debug"]) {
+        const own = console[level].bind(console);
+        console[level] = (...args) => { own(...args); say(level, args); };
+    }
+    addEventListener("error", (e) => say("error", [`${e.message} at ${e.filename}:${e.lineno}`]));
+    addEventListener("unhandledrejection", (e) => say("error", [`unhandled: ${e.reason}`]));
+    addEventListener("pagehide", send);
+    addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") send(); });
+    say("log", ["gpu console relay: on"]);
+})();
+</script>
 </head>
 <body>
 <aside id="side" aria-label="contents">

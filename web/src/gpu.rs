@@ -213,6 +213,39 @@ impl Gpu {
         out
     }
 
+    /// `?gputest=1`: one vello scene of three plain rectangles, drawn into
+    /// the page texture exactly as a page is. If this leaves the page blank
+    /// too, vello is not painting on this device at all; if the rectangles
+    /// land, the fault is in the scene the renderer built.
+    pub fn rect_test(
+        &mut self,
+        page: u32,
+        canvas: &HtmlCanvasElement,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        let (fw, fh) = (w as f64, h as f64);
+        let mut scene = vello::Scene::new();
+        for (i, (color, x0, x1)) in [
+            (vello::peniko::color::AlphaColor::from_rgba8(220, 40, 60, 255), 0.05, 0.45),
+            (vello::peniko::color::AlphaColor::from_rgba8(40, 120, 220, 255), 0.30, 0.70),
+            (vello::peniko::color::AlphaColor::from_rgba8(30, 170, 80, 255), 0.55, 0.95),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y0 = fh * (0.15 + i as f64 * 0.25);
+            scene.fill(
+                vello::peniko::Fill::NonZero,
+                vello::kurbo::Affine::IDENTITY,
+                color,
+                None,
+                &vello::kurbo::Rect::new(fw * x0, y0, fw * x1, y0 + fh * 0.25),
+            );
+        }
+        self.draw_page(page, canvas, &scene, w, h)
+    }
+
     fn draw_page(
         &mut self,
         page: u32,
@@ -221,13 +254,23 @@ impl Gpu {
         w: u32,
         h: u32,
     ) -> Result<(), String> {
-        let (w, h) = (w.max(1), h.max(1));
-        // The browser's swap chain follows the canvas's own size, not the
+        let (w, h) = (w.max(1), h.max(1));        // The browser's swap chain follows the canvas's own size, not the
         // surface configuration below: set it before anything is configured.
         if canvas.width() != w || canvas.height() != h {
             canvas.set_width(w);
             canvas.set_height(h);
         }
+        // What the scene carries, before vello is asked to paint it: a page
+        // that comes out blank is one of two things, and this says which.
+        let enc = scene.encoding();
+        web_sys::console::log_1(&JsValue::from_str(&format!(
+            "gpu scene: {} path(s), {} segment(s), {} draw tag(s), {} clip(s) ({} open) at {w}x{h}",
+            enc.n_paths,
+            enc.n_path_segments,
+            enc.draw_tags.len(),
+            enc.n_clips,
+            enc.n_open_clips,
+        )));
         let format = self.slot(page, canvas, w, h)?;
         if self.blit.as_ref().map(|(f, _)| *f) != Some(format) {
             self.blit = Some((format, self.build_blit(format)));

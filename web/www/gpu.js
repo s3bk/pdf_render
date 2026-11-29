@@ -156,12 +156,29 @@ function bridge() {
                 // is a target and a configured surface to describe.
                 console.log(`gpu after page ${page + 1}: ${device.info()}`);
                 const p = device.probe();
-                if (p) {
-                    p.then((heard) => console.log(`gpu probe page ${page + 1}: ${heard}`))
-                     .catch((e) => console.log(`gpu probe failed: ${e && e.message ? e.message : e}`));
-                } else {
+                if (!p) {
                     console.log("gpu probe: no page texture to read");
+                    return size;
                 }
+                p.then((heard) => {
+                    console.log(`gpu probe page ${page + 1}: ${heard}`);
+                    // The page texture has been read and its reading said
+                    // nothing about vello: paint rectangles through it, at the
+                    // same size, and read again. First page only, so the
+                    // canvases further down keep the page they drew.
+                    if (page !== 0) return;
+                    try {
+                        viewer.rect_test(page, canvas, size[0], size[1]);
+                        console.log(`gpu rect test: three rectangles drawn on page 1`);
+                        const q = device.probe();
+                        if (q) {
+                            q.then((rect) => console.log(`gpu probe rect: ${rect}`))
+                             .catch((e) => console.log(`gpu rect probe failed: ${e && e.message ? e.message : e}`));
+                        }
+                    } catch (e) {
+                        console.log(`gpu rect test failed: ${e && e.message ? e.message : e}`);
+                    }
+                }).catch((e) => console.log(`gpu probe failed: ${e && e.message ? e.message : e}`));
             }
             return size;
         },
