@@ -16,7 +16,7 @@
 // that rides with the wasm it was generated from. Loaded there, not imported
 // at the top: the glue is fetched under the same build name as the module, and
 // glue from an older build does not export what this file uses.
-let init, Viewer, GpuDevice, mem_alloc, mem_free, set_clips;
+let init, Viewer, GpuDevice, mem_alloc, mem_free, set_clips, set_max_draws;
 import { adopt, Doc, HttpSource, parseTable } from './doc.js';
 import { Sealed } from './seal.js';
 
@@ -56,6 +56,7 @@ export async function start(wasmUrl, build) {
     mem_alloc = glue.mem_alloc;
     mem_free = glue.mem_free;
     set_clips = glue.set_clips;
+    set_max_draws = glue.set_max_draws;
     await init({ module_or_path: wasmUrl });
     // The device first, and on its own: making it is the only step that has to
     // wait, and doing it here keeps every `Viewer` call synchronous, so a zoom
@@ -132,6 +133,22 @@ async function diagClips(viewer, canvas) {
             console.log(`gpu diag ${mode} failed: ${e && e.message ? e.message : e}`);
         }
     }
+    // Then: the page, cut into prefixes of its draw list, clips on. Ink that
+    // disappears at some prefix names the draw that costs it — which is the
+    // one fact no guess about vello's clip pipeline has yet given us.
+    set_clips("all");
+    for (const n of [1, 16, 256, 1024, 4096, 16384, 65536]) {
+        try {
+            set_max_draws(n);
+            const size = viewer.draw(0, canvas, scale);
+            const p = device.probe();
+            const heard = p ? await p : "no page texture";
+            console.log(`gpu sweep ${n}: ${size ? size.join("x") : "no page"}; ${heard}`);
+        } catch (e) {
+            console.log(`gpu sweep ${n} failed: ${e && e.message ? e.message : e}`);
+        }
+    }
+    set_max_draws(0);
     // Leave the page as it shipped, drawn the way it will be from now on.
     set_clips("all");
     try {

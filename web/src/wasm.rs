@@ -78,6 +78,14 @@ pub fn set_clips(name: &str) -> String {
     format!("clips={}", pdf_render::vello_backend::clip_mode_name(mode))
 }
 
+/// `?gputest`: draw only the first `n` draws of the next pass (0 = all), so a
+/// page that is blank with clips and painted without can be bisected in one
+/// load: the smallest prefix that loses the ink names the draw that broke it.
+#[wasm_bindgen]
+pub fn set_max_draws(n: f64) {
+    pdf_render::vello_backend::set_max_draws(n.max(0.0) as u64);
+}
+
 /// A buffer of `len` bytes in this module's memory, for the host to fill.
 ///
 /// Same contract as `pdf_buf_alloc`: hand it back with [`mem_free`] and the

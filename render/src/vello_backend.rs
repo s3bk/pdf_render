@@ -178,6 +178,19 @@ fn transform_box(t: Transform2F, r: RectF) -> RectF {
     RectF::new(lo, hi)
 }
 
+/// Record at most this many draws (0 = all of them): `?gputest` bisects a page
+/// that way. A page that paints with the first `n` draws and is blank with
+/// `n + k` has its fault inside those `k` draws, whatever the mode.
+static MAX_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_max_draws(n: u64) {
+    MAX_DRAWS.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn max_draws() -> u64 {
+    MAX_DRAWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn clip_mode() -> ClipMode {
     match CLIP_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => ClipMode::Outer,
@@ -297,7 +310,17 @@ impl<'a> VelloBackend<'a> {
         self.scene
     }
 
+    /// Whether this draw is past the prefix the host asked for (`?maxdraws`):
+    /// nothing of it is recorded, clips included.
+    fn past_limit(&self) -> bool {
+        let n = max_draws();
+        n != 0 && self.stats.draws >= n
+    }
+
     fn do_draw_image(&mut self, brush: &ImageBrush, transform: Transform2F, clip: Option<<VelloBackend<'_> as Backend>::ClipPathId>) {
+        if self.past_limit() {
+            return;
+        }
         self.set_clip_path(clip);
 
         self.stats.draws += 1;
@@ -444,6 +467,9 @@ impl<'a> Backend for VelloBackend<'a> {
         transform: pathfinder_geometry::transform2d::Transform2F,
         clip: Option<Self::ClipPathId>,
     ) {
+        if self.past_limit() {
+            return;
+        }
         self.set_clip_path(clip);
 
         // What this call puts on the page, in scene pixels (see `stats`).
