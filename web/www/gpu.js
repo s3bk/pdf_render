@@ -228,12 +228,12 @@ function bridge() {
         get memory() {
             return memory;
         },
-        // The module behind this surface is the wasm-bindgen one, whose
-        // `viewer_needs` treats a pass number below `STRUCTURE_ONLY` as an
-        // ordinary page. So the shim says ABI 1 and the structure pane falls
-        // back to the whole document; it goes to 2 with the module that knows
-        // focused structure passes.
-        pdf_abi: () => 1,
+        // The wasm-bindgen module is built from the same tree as the SVG one,
+        // so `viewer_needs` knows a focused structure pass: a pass number in
+        // the range below `STRUCTURE_ONLY` reaches the SVG path's walk with
+        // the page it names. Saying 2 is what lets `doc.js` ask for
+        // `structureAt(page)` instead of fetching the whole file for the pane.
+        pdf_abi: () => 2,
 
         pdf_buf_alloc: (len) => mem_alloc(len),
         pdf_buf_free: (ptr, len) => mem_free(ptr, len),
@@ -584,11 +584,9 @@ export class GpuDocument {
     }
 
     structure(page) {
-        // `page` is the focused pass, which only an ABI 2 module understands:
-        // `doc.js` asks this one for the whole document (`bridge` says ABI 1)
-        // and the argument is dropped there. Forwarded anyway, so the day the
-        // GPU module is rebuilt from this tree and says 2, nothing else has to
-        // change.
+        // `page` is the focused pass: this module is ABI 2, so the pane asks
+        // for the branch of the page tree down to the page on screen and not
+        // for the document.
         return this.#doc.structure(page);
     }
 

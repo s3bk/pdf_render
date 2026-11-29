@@ -50,7 +50,7 @@ impl Net {
                 Ready::Failed => {
                     return Err(doc.error().unwrap_or("failed without a reason").into())
                 }
-                Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure => return Ok(()),
+                Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Hit | Ready::Ops => return Ok(()),
             }
         }
         Err("did not converge in 8 round trips".into())
@@ -242,7 +242,7 @@ fn asking_again_without_fetching_does_not_loop() {
                 }
                 // Supply nothing this time.
             }
-            Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Failed => break,
+            Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Hit | Ready::Ops | Ready::Failed => break,
         }
     }
 }
@@ -263,6 +263,8 @@ fn describe(ready: &Ready) -> String {
         Ready::Opened(n) => format!("opened, {n} page(s)"),
         Ready::Outline => "outline".into(),
         Ready::Structure => "structure".into(),
+        Ready::Hit => "hit".into(),
+        Ready::Ops => "ops".into(),
         Ready::Failed => "failed".into(),
     }
 }
@@ -473,4 +475,141 @@ fn the_structure_lists_the_pages_and_the_objects_they_read() {
     let objects = json.split("{\"id\":\"").skip(1).count();
     assert!(objects >= 4, "only {objects} object(s)");
     assert!(json.contains("\"in\":["));
+}
+
+/// The pass number can name the page the pane is on: the walk then follows
+/// that page's branch and reads that page, and the note it leaves says so.
+/// The page does not have to be named twice — a host that asks for the graph
+/// without one gets the page it last drew.
+#[test]
+fn a_structure_pass_can_name_the_page_it_is_focused_on() {
+    assert!(is_structure(structure_at(0)));
+    assert!(is_structure(STRUCTURE_ONLY));
+    assert_eq!(structure_focus(structure_at(3)), Some(3));
+    assert_eq!(structure_focus(STRUCTURE_ONLY), None);
+    assert_eq!(structure_focus(0), None);
+    // Outside the range: an ordinary page, not a pass.
+    assert!(!is_structure(STRUCTURE_ONLY - 1 - STRUCTURE_FOCUS_MAX));
+
+    let bytes = logo();
+    let mut doc = Doc::new(bytes.len() as u32);
+    doc.supply(0, &bytes);
+    assert_eq!(describe(&doc.prepare(structure_at(0))), "structure");
+    let json = doc.take_structure().expect("structure json");
+    assert!(json.contains("focus page 1"), "no focus in the note: {json}");
+
+    // No page named, but one was drawn: the focus is the page on screen.
+    let mut doc = Doc::new(bytes.len() as u32);
+    doc.supply(0, &bytes);
+    assert_eq!(describe(&doc.prepare(0)), "page");
+    assert_eq!(describe(&doc.prepare(STRUCTURE_ONLY)), "structure");
+    let json = doc.take_structure().expect("structure json");
+    assert!(json.contains("focus page 1"), "no focus in the note: {json}");
+}
+
+/// The entries of a hit list, as `(src, op, role, text, ink)`, read out of the
+/// JSON by hand: the module writes that JSON itself, and the test needs five
+/// fields of it, not a parser.
+fn hit_entries(json: &str) -> Vec<(String, usize, String, String, Option<[f32; 4]>)> {
+    let mut out = Vec::new();
+    for chunk in json.split("{\"n\":").skip(1) {
+        let src = chunk
+            .split("\"src\":")
+            .nth(1)
+            .and_then(|s| s.trim_start().strip_prefix('"'))
+            .and_then(|s| s.split('"').next())
+            .unwrap_or_default();
+        let op = chunk
+            .split(",\"op\":")
+            .nth(1)
+            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.trim().parse().ok());
+        let role = chunk.split("\"role\":\"").nth(1).and_then(|s| s.split('"').next());
+        let text = chunk
+            .split("\"text\":\"")
+            .nth(1)
+            .and_then(|s| s.split("\",\"ink\"").next());
+        let ink = chunk.split("\"ink\":").nth(1).and_then(|s| {
+            let s = s.trim_start();
+            let end = s.strip_prefix('[')?.find(']')?;
+            let v: Vec<f32> = s[1..=end].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+        });
+        if let (Some(op), Some(role), Some(text)) = (op, role, text) {
+            out.push((src.to_string(), op, role.to_string(), text.to_string(), ink));
+        }
+    }
+    out
+}
+
+/// A click on a line of text names the operator that drew it.
+///
+/// The GPU viewer answers a click by running the page into `hit::HitBackend`,
+/// and text used to go through that pass unseen: the glyphs are drawn after
+/// the text operator has been executed, and the operator was not one the pass
+/// kept, so a click on a line listed the `Tf` and the `Tm` that set it up and
+/// nothing that put ink on the page. This asks a whole page once to find a
+/// text run, then asks again for the middle of the box that run reported.
+#[test]
+fn a_click_on_a_line_of_text_names_the_operator_that_drew_it() {
+    let path = std::env::var_os("PDF_WEB_SAMPLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/home/hematite/ia/WG73-WriterGuide.pdf"));
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!("skipped: no sample at {}", path.display());
+        return;
+    };
+    let mut doc = Doc::new(bytes.len() as u32);
+    if let Some(bundle) = font_bundle() {
+        doc.set_fonts(&bundle).unwrap();
+    }
+    doc.supply(0, &bytes);
+    // A whole page, several pages wide: everything on it is inside.
+    let found = (0..8).find_map(|page| {
+        match doc.prepare_hit(page, (0.0, 0.0, 2000.0, 2000.0), 1.0) {
+            Ready::Hit => {}
+            Ready::Failed => return None,
+            other => {
+                let what = match other {
+                    Ready::Failed => doc.error().unwrap_or("failed").to_string(),
+                    _ => "not a hit list".to_string(),
+                };
+                panic!("unexpected {what}");
+            }
+        }
+        let json = doc.take_hit(page).expect("a hit list");
+        let text = hit_entries(&json)
+            .into_iter()
+            .find(|(_, _, role, text, ink)| role == "text" && ink.is_some() && !text.is_empty())?;
+        Some((page, text))
+    });
+    let Some((page, (src, op, _, drawn, ink))) = found else {
+        panic!(
+            "{}: no page of its first eight put a text operator in a hit list",
+            path.display()
+        );
+    };
+    let b = ink.expect("a text run has a box");
+    assert!(b.iter().all(|v| v.is_finite()), "{b:?}");
+    assert!(b[0] <= b[2] && b[1] <= b[3], "{b:?}: a box turned inside out");
+    // The middle of the run, so a line above or below cannot answer instead.
+    let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let rect = (cx - 1.0, cy - 1.0, cx + 1.0, cy + 1.0);
+    match doc.prepare_hit(page, rect, 1.0) {
+        Ready::Hit => {}
+        Ready::Failed => panic!("the click failed: {:?}", doc.error()),
+        other => {
+            let what = match other {
+                Ready::Failed => doc.error().unwrap_or("failed").to_string(),
+                _ => "not a hit list".to_string(),
+            };
+            panic!("unexpected {what}");
+        }
+    }
+    let json = doc.take_hit(page).expect("a hit list");
+    let again = hit_entries(&json);
+    assert!(
+        again.iter().any(|(s, o, role, _, _)| *s == src && *o == op && role == "text"),
+        "the operator {op} of stream {src} (a `{drawn}`) is not in the click's list: {json}"
+    );
 }
