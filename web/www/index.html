@@ -412,6 +412,10 @@ body.swap #main { order: 2; }
     addEventListener("pagehide", send);
     addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") send(); });
     say("log", ["gpu console relay: on"]);
+    // The URL as loaded, first of all: a page that reports an old build is
+    // either a document someone reloaded from cache or a link to one, and the
+    // query string is the only way to tell those apart from the console.
+    say("log", [`page url: ${location.href}`]);
 })();
 </script>
 </head>
@@ -547,7 +551,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '53';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '54';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the

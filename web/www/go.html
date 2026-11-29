@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF viewer</title>
+<!--
+  A stable door to a changing page.
+
+  `index.html` is the viewer, and it is replaced with every build; a browser
+  that keeps a copy of it keeps an old viewer, and there is nothing the old
+  copy can do about that. This file is the one thing that never changes, so
+  it can be cached forever: it asks `build.txt` (past the cache) which build
+  is published, then hands over to `index.html?gpu=<build>` — a URL no
+  browser has seen before, hence a document that has to be fetched.
+
+  Any query string put here is carried across, so `?pdf=…`, `?gputest=1` and
+  `?hook=…` keep working exactly as they do on `index.html`.
+-->
+<script>
+(async () => {
+    const here = location.search.replace(/^\?/, "");
+    let build = "";
+    try {
+        const r = await fetch("./build.txt", { cache: "no-store" });
+        if (r.ok) build = (await r.text()).trim();
+    } catch { /* no build.txt: fall through to the plain page */ }
+    const q = [here, build ? `gpu=${encodeURIComponent(build)}` : ""].filter(Boolean).join("&");
+    location.replace(`./index.html${q ? `?${q}` : ""}`);
+})();
+</script>
+<style>
+    html, body { margin: 0; height: 100%; background: #fff; color: #555;
+        font: 14px/1.4 system-ui, sans-serif; }
+    body { display: grid; place-items: center; }
+</style>
+</head>
+<body>opening the viewer…</body>
+</html>
