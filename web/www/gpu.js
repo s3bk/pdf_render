@@ -35,6 +35,10 @@ let GPUTEST = false;
 
 const encoder = new TextEncoder();
 
+/** The largest texture a WebGPU device is guaranteed to hold (the floor of
+ *  `maxTextureDimension2D`): a canvas past this does not draw at all. */
+const MAX_SIDE = 8192;
+
 /** Whether this browser can try at all: `navigator.gpu` present and an
  *  adapter to be had. A false here costs one promise, not a fallback. */
 export async function usable() {
@@ -341,6 +345,9 @@ export class GpuDocument {
     /** Milliseconds the last page took, drawing included: the readout's
      *  "off-thread" number is this one's "on this thread". */
     workerMs = 0;
+    /** The page's own size in CSS px, from the last draw: what the next one
+     *  needs to keep inside one texture. */
+    #css = null;
     #doc = null;
 
     get bytes() {
@@ -387,15 +394,30 @@ export class GpuDocument {
         const t0 = performance.now();
         // The module works in device pixels per page unit (1/72"), the page is
         // laid out in CSS pixels: 96 of them to the inch, and the device pixel
-        // ratio on top so the text is as sharp as the screen.
-        const dpr = window.devicePixelRatio || 1;
-        const scale = z * (96 / 72) * dpr;
+        // ratio on top so the text is as sharp as the screen — a canvas drawn
+        // at CSS pixels and stretched onto a DPR-2 panel is an upscaled page.
+        //
+        // One texture is still one texture: past the device's largest, the draw
+        // fails and the page falls back to SVG, so a big page at a deep zoom is
+        // drawn at the sharpest ratio that still fits.
+        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 4);
+        let sharp = dpr;
+        if (this.#css) {
+            const room = Math.min(MAX_SIDE / Math.max(this.#css[0] * z, 1), MAX_SIDE / Math.max(this.#css[1] * z, 1));
+            sharp = Math.min(dpr, Math.max(room, 1));
+        }
+        const scale = z * (96 / 72) * sharp;
         const out = await this.#doc.page(index, canvas, scale);
         this.workerMs = Math.round(performance.now() - t0);
         if (out && out.canvas) {
             // The module's `[width, height]` are device pixels; the column
-            // needs the page's own size, which a zoom must not change.
-            return { canvas: out.canvas, size: [out.width / (z * dpr), out.height / (z * dpr)] };
+            // needs the page's own size in CSS px, which a zoom must not change
+            // and the panel's pixel ratio must not either. `doc.js` calls this
+            // `{ canvas, width, height }`, and the viewer lays out from it —
+            // anything else and every page keeps the provisional letter size.
+            const width = out.width / (z * sharp), height = out.height / (z * sharp);
+            this.#css = [width, height];
+            return { canvas: out.canvas, width, height };
         }
         return out;
     }

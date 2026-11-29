@@ -551,7 +551,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '56';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '57';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the
@@ -759,6 +759,9 @@ async function show(i) {
 // are their slots' worth of space, waiting. Reading is scrolling.
 
 const PROVISIONAL = [612, 792];   // letter, until a page says otherwise
+/** `?layout=1`: say what each pass was drawn at, and at what CSS size it lands.
+ *  The two are the difference between a sharp page and an upscaled one. */
+const LAYOUT_LOG = new URLSearchParams(location.search).has("layout");
 const GAP = 18;                   // px between two pages, whatever the zoom
 const KEEP = 2;                   // pages either side of the reader kept rendered
 
@@ -938,11 +941,14 @@ async function renderPage(k, el, mine) {
     let size = null;
     if (out && out.canvas) {
         if (el.firstChild !== out.canvas) el.replaceChildren(out.canvas);
-        // The page's own size in CSS px — a zoom must not change it — which is
-        // what the column lays out and what `naturalSize` learns from this page.
-        // The module drew at `state.z` device pixels per page unit; the sheet
-        // lays pages out in page units.
-        size = [out.width / state.z, out.height / state.z];
+        // The page's own size in CSS px — a zoom must not change it, and neither
+        // must the panel's pixel ratio — which is what the column lays out and
+        // what `naturalSize` learns from this page. The renderer reports it at
+        // that size; the device pixels behind it are its own business.
+        size = [out.width, out.height];
+        if (LAYOUT_LOG) {
+            console.log(`layout page ${k}: ${out.width.toFixed(1)}x${out.height.toFixed(1)} css px, canvas ${out.canvas.width}x${out.canvas.height} device px, z ${state.z} dpr ${panelScale()}, ratio ${(out.canvas.width / (out.width * state.z)).toFixed(2)}`);
+        }
     } else {
         el.innerHTML = out;
         if (structSel) showInk(structSel, structOp);
@@ -1042,6 +1048,17 @@ function sizeOf(svg) {
     return w > 0 && h > 0 ? [w, h] : null;
 }
 
+/** Device pixels per CSS px: what a canvas has to be drawn at to look sharp.
+ *
+ *  A page drawn at its CSS size and stretched onto a DPR-2 panel is a page
+ *  upscaled by two — legible, but soft, and the type is the first thing that
+ *  shows it. The renderer does that arithmetic itself (`GpuDoc.page`); this is
+ *  only what the viewer needs to know when the ratio changes under a drawn
+ *  page. Capped, because a browser zoom can report absurd ratios. */
+function panelScale() {
+    return Math.min(Math.max(window.devicePixelRatio || 1, 1), 4);
+}
+
 /** Work `state.zoom` out into a factor. Scaling by width keeps the text crisp
  *  and lets the column scroll, which a CSS transform would not.
  *
@@ -1106,10 +1123,20 @@ function zoomCycle() {
 }
 
 let resizeFrame = 0;
+let seenScale = panelScale();
 new ResizeObserver(() => {
     if (resizeFrame) return;
     resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (typeof state.zoom !== "number") fit(); });
 }).observe(stage);
+
+/** The panel's pixel ratio can change under a page that is already drawn — a
+ *  window dragged to another screen, a browser zoom — and a page drawn for the
+ *  old one is soft. Nothing resizes when that happens, so watch it here. */
+window.addEventListener("resize", () => {
+    if (panelScale() === seenScale) return;
+    seenScale = panelScale();
+    if (state.doc && state.doc.ink) redrawMounted();
+});
 
 // --- the chrome ---------------------------------------------------------
 
