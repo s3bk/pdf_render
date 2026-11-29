@@ -8,9 +8,17 @@ description = "pdf_render in the browser: a document fetched by range, page by p
 crate-type = ["cdylib", "rlib"]
 
 [features]
+# Two modules, two features, and neither build contains the other's renderer.
+# The page decides which one to download (`gpu.js::usable`): WebGPU adapter ->
+# `webgpu`, otherwise this one.
+#
 # The default build is the module a host audits: the C ABI, no imports at all,
-# one SVG per page. It stays that way.
-default = []
+# one SVG per page. It stays that way, and it is the fallback renderer.
+default = ["cpu"]
+# The SVG module: the C ABI (`abi.rs`), the SVG writer with its PNG encoder
+# (`svg.rs`), and `SvgBackend`. A `webgpu` build leaves all of it out, because
+# that module draws scenes and never writes a document.
+cpu = ["dep:image"]
 # A second module from the same crate: the same pages drawn by vello on wgpu's
 # webgpu backend onto a <canvas>, for the hosts whose browser has one. It is
 # the *primary* renderer in that case and the SVG module is the fallback; the
@@ -36,7 +44,8 @@ font = { git = "https://github.com/s3bk/font", rev = "5822d41d3921726ccec713101e
 pathfinder_content = { git = "https://github.com/servo/pathfinder" }
 pathfinder_geometry = { git = "https://github.com/servo/pathfinder" }
 # PNG for the raster layers, which are embedded in the page's SVG as data URLs.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Only the SVG module writes those, so a `webgpu` build does not compile it.
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 log = "0.4"
 # Build-time only (`wasm_report --gz`): what the module costs on the wire, in
 # the encoding a server will send it in. Already in the tree through pdf.

@@ -788,7 +788,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '86';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '88';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the
@@ -818,12 +818,45 @@ const WASM_V = `${WASM}?v=${GPU_BUILD}`;
 const { Remote } = await import(`./remote.js?v=${GPU_BUILD}`);
 const GPU = { disabled: false, module: null };
 
+/* Which renderer this page loads, decided once, here, before either module is
+ * fetched: `webgpu` if the browser has an adapter, `cpu` otherwise. The two
+ * modules are separate downloads and neither contains the other's renderer
+ * (see `web/Cargo.toml`, features `cpu` and `webgpu`), so the wrong one is
+ * never paid for. `?renderer=cpu` forces the fallback, `?renderer=gpu` demands
+ * the adapter — the two ways to look at one module on purpose.
+ *
+ * The probe is one promise and no bytes; the adapter it names is the one the
+ * module will use, so the decision is not asked for twice. */
+const RENDERER_WANT = new URLSearchParams(location.search).get('renderer');
+const HAVE_GPU = await (async () => {
+    if (RENDERER_WANT === 'cpu') return false;
+    if (!navigator.gpu) return false;
+    try {
+        return !!(await navigator.gpu.requestAdapter());
+    } catch (e) {
+        return false;
+    }
+})();
+if (!HAVE_GPU) {
+    GPU.disabled = true;
+    GPU.reason = RENDERER_WANT === 'cpu'
+        ? 'the CPU renderer was asked for (?renderer=cpu)'
+        : 'no WebGPU adapter at startup';
+}
+document.body.dataset.renderer = HAVE_GPU ? 'webgpu' : 'cpu';
+console.log(`renderer: ${HAVE_GPU ? 'webgpu' : 'cpu'} (chosen at startup${RENDERER_WANT ? `, ?renderer=${RENDERER_WANT}` : ''})`);
+if (RENDERER_WANT === 'gpu' && !HAVE_GPU) {
+    console.log('renderer: ?renderer=gpu asked for, but this browser has no adapter');
+}
+
 /** The GPU renderer, if this browser can have one.
  *
  *  Throws — with the reason the console says — when it cannot, and `open()`
  *  then keeps the worker and the SVG module. */
 async function gpuRenderer() {
-    if (GPU.disabled) throw new Error('the GPU renderer is off for this page');
+    if (GPU.disabled) {
+        throw new Error(GPU.reason || 'the GPU renderer is off for this page');
+    }
     if (GPU.module) return GPU.module;
     // Versioned with the module: `gpu.js` rides with `pdf_gpu_bg.wasm`, and a
     // page that names one by an unchanging URL keeps the copy it has.

@@ -66,6 +66,49 @@ else under 8 kB. The `data` is mostly `pdf_encoding`'s glyph-name and codec
 tables; a viewer that drops `/Differences` support could cut into it, which is
 a product decision, not a build flag.
 
+### Two modules, and neither carries the other
+
+The viewer ships two `.wasm` files from this crate and downloads exactly one:
+
+| feature | module | who gets it |
+|---|---|---|
+| `cpu` (default) | `pdf_web.wasm` | every browser; the SVG renderer, `extern "C"`, no imports |
+| `webgpu` | `pdf_gpu_bg.wasm` + `pdf_gpu.js` | browsers with a WebGPU adapter; vello scenes onto a `<canvas>` |
+
+`www/index.html` decides before it fetches either: one `navigator.gpu` +
+`requestAdapter()` probe at startup, and the answer is logged
+(`renderer: webgpu|cpu (chosen at startup)`). `?renderer=cpu` forces the
+fallback and `?renderer=gpu` demands the adapter — the two ways to look at one
+module on purpose.
+
+The features are disjoint on content, not just on name: a `webgpu` build does
+not compile `abi.rs` (the C ABI), `svg.rs` (the SVG writer and its PNG encoder)
+or `SvgBackend`, and the default build does not compile `gpu.rs`/`wasm.rs`.
+The two share the reader, the range planner, the outline, the structure walk
+and the hit test — that is the part that has to agree between them.
+
+```sh
+cd web
+cargo build --release                                        # cpu
+cargo build --release --no-default-features --features webgpu # gpu, then:
+wasm-bindgen --target web --no-typescript --out-name pdf_gpu \
+    --out-dir /tmp/gpu target/wasm32-unknown-unknown/release/pdf_web.wasm
+```
+
+Measured at build 88, both stripped with `wasm_strip`:
+
+| | raw | gzip | zstd -19 |
+|---|---|---|---|
+| `pdf_web.wasm` (cpu) | 2,458,040 | 861,821 | 696,263 |
+| `pdf_gpu_bg.wasm` (webgpu) | 3,420,508 | 1,149,856 | 928,962 |
+
+Splitting took 140,320 bytes off the GPU module (3,560,828 before it stopped
+carrying the SVG writer and the C ABI). **`wasm-opt -Oz` is not used**: it
+makes the files 8–14 % smaller but the compressed transfer 4 % *bigger*
+(cpu 2,120,642 raw / 865,923 gzip; gpu 3,131,055 / 1,195,239), and the wire is
+what the reader pays for.
+
+
 ### Where the bytes are
 
 Two tools, no toolchain needed beyond what built the module:

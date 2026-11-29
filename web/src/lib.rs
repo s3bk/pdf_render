@@ -31,14 +31,22 @@ use pdf_render::pdf::object::{ParseOptions, Resolve};
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use pdf_render::rangecache::{coalesce, LazyReader, RangeCache};
-use pdf_render::svg_backend::{OutlineBuilder, SvgBackend};
-use pdf_render::{render_page, Backend as _, Cache, MemDir, StandardCache, Transform2F};
+use pdf_render::svg_backend::OutlineBuilder;
+#[cfg(feature = "cpu")]
+use pdf_render::svg_backend::SvgBackend;
+use pdf_render::{render_page, Cache, MemDir, StandardCache, Transform2F};
+// The trait is in scope for `render_page` on the SVG path; the scene passes
+// do not name it.
+#[cfg(feature = "cpu")]
+use pdf_render::Backend as _;
 #[cfg(feature = "webgpu")]
 use pdf_render::vello_backend::{OutlineBuilder as SceneBuilder, VelloBackend};
 
+#[cfg(feature = "cpu")]
 mod abi;
 pub mod outline;
 mod structure;
+#[cfg(feature = "cpu")]
 mod svg;
 /// Which operators painted in a rectangle: the click-to-content-stream pass.
 mod hit;
@@ -47,7 +55,7 @@ mod gpu;
 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
 mod wasm;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cpu"))]
 mod tests;
 
 /// Not a page number: opening the document is all this asks for.
@@ -191,6 +199,7 @@ impl PdfBackend for Borrowed<'_, '_> {
 /// Not `Debug`: a vello scene is a list of encoded ops and has none.
 enum Passed {
     Opened(u32),
+    #[cfg(feature = "cpu")]
     Page(String),
     Outline(String),
     Structure(String),
@@ -206,6 +215,9 @@ enum Passed {
 /// One document, and the bytes of it that have arrived.
 pub struct Doc {
     cache: RangeCache,
+    /// The path cache both renderers share: glyph outlines as pathfinder
+    /// outlines, cached per font. The SVG pass and the hit pass use it; a
+    /// scene pass keeps its own (`scene_render`).
     render: Cache<OutlineBuilder>,
     /// The same document, drawn into vello scenes instead of SVG. A second
     /// cache because the two backends keep different per-page state (decoded
@@ -213,6 +225,7 @@ pub struct Doc {
     /// only one of them is ever used by a given host.
     #[cfg(feature = "webgpu")]
     scene_render: Cache<SceneBuilder>,
+    #[cfg(feature = "cpu")]
     ready: Option<(u32, String)>,
     /// The scene `prepare_scene` just built, and its pixel size.
     #[cfg(feature = "webgpu")]
@@ -256,6 +269,7 @@ impl Doc {
             render: Cache::new(OutlineBuilder {}),
             #[cfg(feature = "webgpu")]
             scene_render: Cache::new(SceneBuilder {}),
+            #[cfg(feature = "cpu")]
             ready: None,
             #[cfg(feature = "webgpu")]
             ready_scene: None,
@@ -367,7 +381,10 @@ impl Doc {
         page: u32,
         (out, misses): (Result<Passed, String>, Vec<Range<usize>>),
     ) -> Ready {
-        self.ready = None;
+        #[cfg(feature = "cpu")]
+        {
+            self.ready = None;
+        }
         self.outline = None;
         self.structure = None;
         self.hit = None;
@@ -425,6 +442,7 @@ impl Doc {
                 self.error = None;
                 Ready::Opened(n)
             }
+            #[cfg(feature = "cpu")]
             Ok(Passed::Page(svg)) => {
                 self.ready = Some((page, svg));
                 self.error = None;
@@ -464,6 +482,7 @@ impl Doc {
     }
 
     /// The page `prepare` just rendered, if it is for `page`.
+    #[cfg(feature = "cpu")]
     pub fn take_svg(&mut self, page: u32) -> Option<String> {
         match self.ready.take() {
             Some((p, svg)) if p == page => Some(svg),
@@ -577,6 +596,9 @@ impl Doc {
         // Both fields are borrowed at once, and they are different fields:
         // the reader sees the bytes, the cache sees the fonts.
         let Doc { cache, render, .. } = self;
+        // Only the SVG half below uses the path cache.
+        #[cfg(not(feature = "cpu"))]
+        let _ = render;
         let (reader, log) = LazyReader::new(cache);
         let started = now_ms();
         let out = (|| {
@@ -634,6 +656,11 @@ impl Doc {
                 let json = format!("{},\"log\":\"{note}\"}}", &json[..json.len() - 1]);
                 return Ok(Passed::Structure(json));
             }
+            // The SVG half of the pass. A `webgpu` build has no SVG writer and
+            // no PNG encoder for a figure, so this block is not compiled at
+            // all rather than reached and failed.
+            #[cfg(feature = "cpu")]
+            {
             let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
             let resolver = file.resolver();
             let pg = page + 1;
@@ -675,6 +702,12 @@ impl Doc {
                 failures.join(" | ")
             );
             Ok(Passed::Page(svg.replacen("</svg>", &format!("{note}</svg>"), 1)))
+            }
+            #[cfg(not(feature = "cpu"))]
+            {
+                let _ = (page, started, loaded);
+                Err("built without the `cpu` feature: this module draws scenes".into())
+            }
         })();
         drop(reader);
         (out, log.take())

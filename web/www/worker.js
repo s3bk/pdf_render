@@ -17,7 +17,7 @@ import { Sealed } from './seal.js';
 // `doc.js` carries the fetch protocol and the ABI, and a module script's URL is
 // its cache key: a browser that holds an older copy would run it beside this
 // build's page. The number is bumped with any change to `doc.js`.
-import { load, Doc, HttpSource, parseTable } from './doc.js?v=86';
+import { load, Doc, HttpSource, parseTable } from './doc.js?v=88';
 
 let doc = null;
 
