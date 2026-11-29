@@ -49,7 +49,10 @@ fn main() {
                     data.height(),
                     rgba.len(),
                     match png {
-                        Some(ref p) => format!("{} bytes", p.len()),
+                        Some(ref p) => {
+                            let _ = std::fs::write("/home/hematite/tmp/im0.png", p);
+                            format!("{} bytes", p.len())
+                        }
                         None => "FAILED".to_string(),
                     }
                 );

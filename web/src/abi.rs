@@ -9,7 +9,11 @@ use crate::{Doc, Ready};
 
 /// Bumped when an export changes meaning. The page checks it before it uses
 /// anything else, so a stale `.wasm` and a new `viewer.js` fail loudly.
-pub const ABI: u32 = 1;
+///
+/// 2: a structure pass may name the page it is focused on, in the pass number
+/// ([`crate::structure_at`]). A viewer that gets an ABI 1 module asks for the
+/// whole document instead — the same answer, slower.
+pub const ABI: u32 = 2;
 
 #[no_mangle]
 pub extern "C" fn pdf_abi() -> u32 {
@@ -110,9 +114,8 @@ pub unsafe extern "C" fn pdf_page_needs(
             let flat = flat.into_boxed_slice();
             Box::into_raw(flat) as *mut u32
         }
-        Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure => {
-            std::ptr::null_mut()
-        }
+        Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Hit
+        | Ready::Ops => std::ptr::null_mut(),
         Ready::Failed => {
             if !out_count.is_null() {
                 *out_count = u32::MAX;
@@ -194,6 +197,146 @@ pub unsafe extern "C" fn pdf_structure(doc: *mut Doc, out_len: *mut u32) -> *mut
         *out_len = bytes.len() as u32;
     }
     Box::into_raw(bytes) as *mut u8
+}
+
+/// Re-run `page` and report which operators painted inside the rectangle
+/// `x0 y0 x1 y1` — **device pixels**, the space `pdf_page_scale` draws at.
+///
+/// The protocol is `pdf_page_needs`': a `[start, len, …]` table to fetch and
+/// call again, or nothing when the pass is complete. Then [`pdf_hit`] has the
+/// answer. One extra page render, on the click, never on the page turn.
+#[no_mangle]
+pub unsafe extern "C" fn pdf_hit_needs(
+    doc: *mut Doc,
+    page: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    scale: f32,
+    out_count: *mut u32,
+) -> *mut u32 {
+    if !out_count.is_null() {
+        *out_count = 0;
+    }
+    let Some(doc) = doc.as_mut() else {
+        return std::ptr::null_mut();
+    };
+    needs_table(doc.prepare_hit(page, (x0, y0, x1, y1), scale), out_count)
+}
+
+/// The operators `pdf_hit_needs` found, as JSON, or null if that pass has not
+/// run since the last one. Free with [`pdf_buf_free`] and the length.
+#[no_mangle]
+pub unsafe extern "C" fn pdf_hit(doc: *mut Doc, page: u32, out_len: *mut u32) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let Some(doc) = doc.as_mut() else {
+        return std::ptr::null_mut();
+    };
+    let Some(json) = doc.take_hit(page) else {
+        return std::ptr::null_mut();
+    };
+    let bytes = json.into_bytes().into_boxed_slice();
+    if !out_len.is_null() {
+        *out_len = bytes.len() as u32;
+    }
+    Box::into_raw(bytes) as *mut u8
+}
+
+/// Parse `page`'s content stream and report its ranges, exactly like
+/// [`pdf_page_needs`]: nothing is drawn, so this is the pass a reader waits
+/// for when the hit list says "op 4121".
+#[no_mangle]
+pub unsafe extern "C" fn pdf_ops_needs(doc: *mut Doc, page: u32, out_count: *mut u32) -> *mut u32 {
+    if !out_count.is_null() {
+        *out_count = 0;
+    }
+    let Some(doc) = doc.as_mut() else {
+        return std::ptr::null_mut();
+    };
+    needs_table(doc.prepare_ops(page), out_count)
+}
+
+/// The page's content stream as numbered operators, JSON
+/// `{"page", "src", "ops": [text, …], "count", "truncated"}`; null if the
+/// pass has not run. Free with [`pdf_buf_free`] and the length.
+#[no_mangle]
+pub unsafe extern "C" fn pdf_ops(doc: *mut Doc, page: u32, out_len: *mut u32) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let Some(doc) = doc.as_mut() else {
+        return std::ptr::null_mut();
+    };
+    let Some(json) = doc.take_ops(page) else {
+        return std::ptr::null_mut();
+    };
+    let bytes = json.into_bytes().into_boxed_slice();
+    if !out_len.is_null() {
+        *out_len = bytes.len() as u32;
+    }
+    Box::into_raw(bytes) as *mut u8
+}
+
+/// One stream object, decoded, as text — so that an object in the structure
+/// pane can be read, not just named. `id` and `gen` are the reference's own
+/// numbers. Free with [`pdf_buf_free`] and the length; null and an error in
+/// [`pdf_error`] when the object is not a stream.
+#[no_mangle]
+pub unsafe extern "C" fn pdf_stream(
+    doc: *mut Doc,
+    id: u32,
+    gen: u32,
+    out_len: *mut u32,
+) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let Some(doc) = doc.as_mut() else {
+        return std::ptr::null_mut();
+    };
+    match doc.stream(id as u64, gen as u64) {
+        Ok(text) => {
+            let bytes = text.into_bytes().into_boxed_slice();
+            if !out_len.is_null() {
+                *out_len = bytes.len() as u32;
+            }
+            Box::into_raw(bytes) as *mut u8
+        }
+        Err(e) => {
+            doc.fail(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// The `[start, len, …]` table a pass's `Ready` asks for; null when there is
+/// nothing left to fetch, `0xFFFF_FFFF` in `out_count` on failure.
+unsafe fn needs_table(ready: Ready, out_count: *mut u32) -> *mut u32 {
+    match ready {
+        Ready::Need(ranges) => {
+            let mut flat = Vec::with_capacity(ranges.len() * 2);
+            for r in ranges {
+                flat.push(r.start as u32);
+                flat.push(r.len() as u32);
+            }
+            if !out_count.is_null() {
+                *out_count = (flat.len() / 2) as u32;
+            }
+            let flat = flat.into_boxed_slice();
+            Box::into_raw(flat) as *mut u32
+        }
+        Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Hit
+        | Ready::Ops => std::ptr::null_mut(),
+        Ready::Failed => {
+            if !out_count.is_null() {
+                *out_count = u32::MAX;
+            }
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// Pages in the document, 0 until `pdf_page_needs(…, OPEN_ONLY)` succeeded.

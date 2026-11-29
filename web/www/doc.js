@@ -126,15 +126,29 @@ export function parseTable(text) {
     return { pages, toc };
 }
 
+/** Under this many bytes the whole file is one request. A small document is a
+ *  few hundred kilobytes, and a discovery loop of a dozen two-kilobyte ranges
+ *  costs more round trips than the file costs bytes: one `GET`, then every
+ *  range is a slice of what is already here. Above it, ranges are the point —
+ *  a 968-page book is fetched a page at a time, never whole. */
+export const WHOLE_MAX = 4 << 20;
+
 /** A plain file, read by range over HTTP. */
 export class HttpSource {
     constructor(url, length) {
         this.url = url;
         this.length = length;
+        /** The file, once, when it is small enough to be worth one request. */
+        this.whole = null;
+        this.wholeP = null;
     }
 
     /** Bytes `[start, start + len)`; one request, whatever the size. */
     async read(start, len) {
+        if (this.length > 0 && this.length <= WHOLE_MAX) {
+            const all = await this.#all();
+            return all.subarray(start, Math.min(start + len, all.length));
+        }
         const end = start + len - 1;
         const response = await fetch(this.url, { headers: { Range: `bytes=${start}-${end}` } });
         if (response.status === 200) {
@@ -145,6 +159,24 @@ export class HttpSource {
         }
         if (response.status !== 206) throw new Error(`${this.url}: HTTP ${response.status}`);
         return new Uint8Array(await response.arrayBuffer());
+    }
+
+    /** The file, once, for everyone: a page's fetch and the structure pane's
+     *  share the one request, so a small document is never downloaded twice.
+     *  A failed request is forgotten, so the next reader tries again rather
+     *  than inheriting the failure. */
+    #all() {
+        if (this.whole) return Promise.resolve(this.whole);
+        if (!this.wholeP) {
+            this.wholeP = fetch(this.url)
+                .then((response) => {
+                    if (!response.ok) throw new Error(`${this.url}: HTTP ${response.status}`);
+                    return response.arrayBuffer();
+                })
+                .then((body) => (this.whole = new Uint8Array(body)))
+                .catch((e) => { this.wholeP = null; throw e; });
+        }
+        return this.wholeP;
     }
 }
 
@@ -244,6 +276,18 @@ export class Doc {
     /** How many pages, and what that cost. */
     async open() {
         this.renderWanted();
+        // A small file is taken whole, before anything is asked for: the module
+        // then has every byte, and its "ask for a range, wait, ask again" loop
+        // runs entirely in memory instead of over a dozen round trips. It is
+        // also the answer the source would give anyway; this only makes it
+        // happen once, up front.
+        if (this.#source instanceof HttpSource &&
+            this.#source.length > 0 && this.#source.length <= WHOLE_MAX) {
+            const all = await this.#source.read(0, this.#source.length);
+            this.requests++;
+            this.bytes += all.length;
+            this.give(all, 0);
+        }
         // The table has a line for the document itself, so even the first
         // request is complete instead of a discovery round.
         const known = this.#table && this.#table.get(0);

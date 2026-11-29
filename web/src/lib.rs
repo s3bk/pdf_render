@@ -27,7 +27,9 @@ use std::ops::Range;
 use pdf_render::pdf::backend::{Backend as PdfBackend, IndexRange};
 use pdf_render::pdf::error::Result as PdfResult;
 use pdf_render::pdf::file::{File, NoCache, NoLog};
-use pdf_render::pdf::object::ParseOptions;
+use pdf_render::pdf::object::{ParseOptions, Resolve};
+use pathfinder_geometry::rect::RectF;
+use pathfinder_geometry::vector::Vector2F;
 use pdf_render::rangecache::{coalesce, LazyReader, RangeCache};
 use pdf_render::svg_backend::{OutlineBuilder, SvgBackend};
 use pdf_render::{render_page, Backend as _, Cache, MemDir, StandardCache, Transform2F};
@@ -38,6 +40,8 @@ mod abi;
 pub mod outline;
 mod structure;
 mod svg;
+/// Which operators painted in a rectangle: the click-to-content-stream pass.
+mod hit;
 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
 mod gpu;
 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
@@ -55,13 +59,46 @@ pub const OUTLINE_ONLY: u32 = u32::MAX - 1;
 
 /// Not a page number: the document's structure — every object the document
 /// reaches, and which object points at which — as [`Doc::take_structure`]
-/// hands it out.
+/// hands it out. Reads every page's branch of the page tree.
 pub const STRUCTURE_ONLY: u32 = u32::MAX - 2;
+
+/// How many pages a focused structure pass can name. The pass numbers from
+/// [`STRUCTURE_ONLY`] down are `STRUCTURE_ONLY - 1 - n` for page `n`, so the
+/// focus rides in the pass number and every layer that already carries a
+/// `u32` — the wasm-bindgen surface included — can ask for it without a new
+/// argument.
+pub const STRUCTURE_FOCUS_MAX: u32 = 1 << 24;
+
+/// The structure pass focused on page `n` (0-based): the branch of the page
+/// tree down to that page, and that page's contents and resources.
+pub const fn structure_at(n: u32) -> u32 {
+    STRUCTURE_ONLY - 1 - n
+}
+
+/// Whether `page` asks for the structure, focused or not.
+pub fn is_structure(page: u32) -> bool {
+    page <= STRUCTURE_ONLY && page > STRUCTURE_ONLY - 1 - STRUCTURE_FOCUS_MAX
+}
+
+/// The page a focused structure pass is focused on; `None` for
+/// [`STRUCTURE_ONLY`] itself (no focus) or for a pass that is not one.
+pub fn structure_focus(page: u32) -> Option<u32> {
+    if page < STRUCTURE_ONLY && is_structure(page) {
+        Some(STRUCTURE_ONLY - 1 - page)
+    } else {
+        None
+    }
+}
 
 /// How far a missing range is widened on both sides, in bytes. Small enough
 /// that a guess costs little on a slow link, large enough to swallow the rest
 /// of the object that caused it and its neighbours.
 const FETCH_SLACK: usize = 16 * 1024;
+
+/// Up to this size, a structure pass asks for the rest of the file in one go:
+/// the object graph reaches nearly every object, and reading it piecemeal costs
+/// a request and a restart of the walk per round. Above it, the old way.
+const WHOLE_FILE_MAX: usize = 96 << 20;
 
 /// The parse limits a viewer uses. `ParseOptions::strict` is a parser facing
 /// hostile input, and two of its bounds are sized for that, not for a page:
@@ -82,6 +119,33 @@ pub fn viewer_options() -> ParseOptions {
     }
 }
 
+/// Milliseconds on the page's monotonic clock. `std::time::Instant` panics on
+/// wasm, and these are the lines that say where a slow page went, so they have
+/// to work exactly there; off wasm (a test run) the clock is always 0 ms.
+fn now_ms() -> f64 {
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    {
+        web_sys::window()
+            .and_then(|w| w.performance())
+            .map(|p| p.now())
+            .unwrap_or(0.0)
+    }
+    #[cfg(not(all(feature = "webgpu", target_arch = "wasm32")))]
+    {
+        0.0
+    }
+}
+
+/// One timing line on the browser console. The audited module has no imports
+/// and no console, so there it is nothing at all; the GPU module is where a
+/// reader can see it and where a slow page is worth asking about.
+fn log_ms(line: &str) {
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(line));
+    #[cfg(not(all(feature = "webgpu", target_arch = "wasm32")))]
+    let _ = line;
+}
+
 /// What the host should do next.
 pub enum Ready {
     /// Fetch these, supply them, ask again. Sorted, merged, disjoint.
@@ -95,6 +159,11 @@ pub enum Ready {
     /// The object graph is in `Doc::structure`;
     /// take it with [`Doc::take_structure`].
     Structure,
+    /// The operators that painted in the asked-for rectangle are in
+    /// `Doc::hit`; take them with [`Doc::take_hit`].
+    Hit,
+    /// A page's content stream, as operators; take it with [`Doc::take_ops`].
+    Ops,
     /// Nothing is missing and it still does not render: [`Doc::error`].
     Failed,
 }
@@ -125,6 +194,10 @@ enum Passed {
     Page(String),
     Outline(String),
     Structure(String),
+    /// Which operators painted in a rectangle, as JSON.
+    Hit(String),
+    /// A page's content stream as numbered operators, as JSON.
+    Ops(String),
     /// A page as a vello scene, with its size in device pixels.
     #[cfg(feature = "webgpu")]
     Scene(vello::Scene, u32, u32),
@@ -144,9 +217,17 @@ pub struct Doc {
     /// The scene `prepare_scene` just built, and its pixel size.
     #[cfg(feature = "webgpu")]
     ready_scene: Option<(u32, vello::Scene, u32, u32)>,
+    /// The page the reader is on, as far as the structure walk is concerned:
+    /// set by the last page the host drew. The structure pane follows this
+    /// page's branch of the tree instead of reading every page in it.
+    focus_page: Option<u32>,
     opened: Option<u32>,
     outline: Option<String>,
     structure: Option<String>,
+    /// The hit list the last successful hit pass built, and its page.
+    hit: Option<(u32, String)>,
+    /// The operator listing the last successful ops pass built, and its page.
+    ops: Option<(u32, String)>,
     error: Option<String>,
     /// The last list handed out. A pass that asks for the same bytes twice has
     /// not lost anything to the network, so it must not loop.
@@ -178,9 +259,12 @@ impl Doc {
             ready: None,
             #[cfg(feature = "webgpu")]
             ready_scene: None,
+            focus_page: None,
             opened: None,
             outline: None,
             structure: None,
+            hit: None,
+            ops: None,
             error: None,
             last_need: Vec::new(),
             #[cfg(feature = "webgpu")]
@@ -239,6 +323,13 @@ impl Doc {
     /// and only the host can go and get them. So this says what to fetch and
     /// is called again after the fetch, until it stops asking.
     pub fn prepare(&mut self, page: u32) -> Ready {
+        // A page the host draws is the page the reader is on, and the structure
+        // pane scopes its walk to it. The pseudo-passes do not move that: the
+        // graph a host asks for without naming a page is the graph of the page
+        // it last drew.
+        if page < STRUCTURE_ONLY && !is_structure(page) {
+            self.focus_page = Some(page);
+        }
         let out = self.pass(page);
         self.dispatch(page, out)
     }
@@ -251,6 +342,9 @@ impl Doc {
     /// asks, fetches, supplies, asks again.
     #[cfg(feature = "webgpu")]
     pub fn prepare_scene(&mut self, page: u32, scale: f32) -> Ready {
+        if page < STRUCTURE_ONLY && !is_structure(page) {
+            self.focus_page = Some(page);
+        }
         let out = self.pass_scene(page, scale);
         self.dispatch(page, out)
     }
@@ -276,9 +370,21 @@ impl Doc {
         self.ready = None;
         self.outline = None;
         self.structure = None;
+        self.hit = None;
+        self.ops = None;
         #[cfg(feature = "webgpu")]
         {
             self.ready_scene = None;
+        }
+        let len = self.cache.len();
+        let mut misses = misses;
+        if is_structure(page) && len > 0 && len <= WHOLE_FILE_MAX && self.cache.held() < len {
+            // The graph reaches nearly every object in the document, and a
+            // round of "fetch what is missing, ask again" is a request and a
+            // restart of the walk: a 968-page book spent thirty of them. The
+            // pane is asked for once per page turn, so the rest of the file is
+            // asked for once, and the walk runs over bytes already here.
+            misses.push(0..len);
         }
         let missing = self.cache.missing(&misses);
 
@@ -334,6 +440,16 @@ impl Doc {
                 self.error = None;
                 Ready::Structure
             }
+            Ok(Passed::Hit(json)) => {
+                self.hit = Some((page, json));
+                self.error = None;
+                Ready::Hit
+            }
+            Ok(Passed::Ops(json)) => {
+                self.ops = Some((page, json));
+                self.error = None;
+                Ready::Ops
+            }
             #[cfg(feature = "webgpu")]
             Ok(Passed::Scene(scene, w, h)) => {
                 self.ready_scene = Some((page, scene, w, h));
@@ -365,6 +481,84 @@ impl Doc {
         self.structure.take()
     }
 
+    /// Run one pass whose only product is the list of operators that painted
+    /// inside `rect`: `[x0, y0, x1, y1]` in **device pixels**, the same space
+    /// `prepare_scene` draws the page in at `scale`.
+    ///
+    /// Nothing is rasterised and nothing is kept: the pass walks the page and
+    /// asks each paint whether its box touches `rect`. It is one page render's
+    /// worth of parsing, on a click, never on a page turn.
+    pub fn prepare_hit(&mut self, page: u32, rect: (f32, f32, f32, f32), scale: f32) -> Ready {
+        let out = self.pass_hit(page, rect, scale);
+        self.dispatch(page, out)
+    }
+
+    /// The hit list `prepare_hit` just built, if it is for `page`.
+    pub fn take_hit(&mut self, page: u32) -> Option<String> {
+        match self.hit.take() {
+            Some((p, json)) if p == page => Some(json),
+            _ => None,
+        }
+    }
+
+    /// The page's own content stream as numbered operators: what a reader
+    /// looks at to make sense of a hit list.
+    pub fn prepare_ops(&mut self, page: u32) -> Ready {
+        let out = self.pass_ops(page);
+        self.dispatch(page, out)
+    }
+
+    /// The operator listing `prepare_ops` just built, if it is for `page`.
+    pub fn take_ops(&mut self, page: u32) -> Option<String> {
+        match self.ops.take() {
+            Some((p, json)) if p == page => Some(json),
+            _ => None,
+        }
+    }
+
+    /// One stream object, decoded, as text. `id` and `gen` are the object
+    /// number and generation the structure pane shows.
+    ///
+    /// A viewer that can say "this glyph came from op 4121" has to be able to
+    /// show op 4121, which means showing the stream it lives in. Binary
+    /// streams (fonts, images) come out as lossy text: readable enough to
+    /// recognise, and no attempt is made to pretend it is a document.
+    pub fn stream(&mut self, id: u64, gen: u64) -> Result<String, String> {
+        /// Enough of a stream to read an operator out of it, not enough to
+        /// hand a page's worth of images back to a tab as a string.
+        const MAX: usize = 256 * 1024;
+        let Doc { cache, .. } = self;
+        let (reader, _log) = LazyReader::new(cache);
+        let out = (|| {
+            let file = File::load_data(
+                Borrowed(&reader),
+                b"",
+                viewer_options(),
+                NoCache,
+                NoCache,
+                NoLog,
+            )
+            .map_err(|e| e.to_string())?;
+            let resolver = file.resolver();
+            let reference = pdf_render::pdf::object::PlainRef { id, gen };
+            let primitive = resolver.resolve(reference).map_err(|e| e.to_string())?;
+            let pdf_render::pdf::primitive::Primitive::Stream(stream) = primitive else {
+                return Err(format!("object {id} {gen} is not a stream"));
+            };
+            let stream = pdf_render::pdf::object::Stream::<pdf_render::pdf::primitive::Dictionary>::from_stream(stream, &resolver)
+                .map_err(|e| e.to_string())?;
+            let data = stream.data(&resolver).map_err(|e| e.to_string())?;
+            let cut = data.len().min(MAX);
+            let mut text = String::from_utf8_lossy(&data[..cut]).into_owned();
+            if cut < data.len() {
+                text.push_str(&format!("\n… {} of {} bytes shown", cut, data.len()));
+            }
+            Ok(text)
+        })();
+        drop(reader);
+        out
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -384,6 +578,7 @@ impl Doc {
         // the reader sees the bytes, the cache sees the fonts.
         let Doc { cache, render, .. } = self;
         let (reader, log) = LazyReader::new(cache);
+        let started = now_ms();
         let out = (|| {
             let file = File::load_data(
                 Borrowed(&reader),
@@ -394,6 +589,7 @@ impl Doc {
                 NoLog,
             )
             .map_err(|e| e.to_string())?;
+            let loaded = now_ms();
             if page == OPEN_ONLY {
                 return Ok(Passed::Opened(file.num_pages()));
             }
@@ -401,15 +597,46 @@ impl Doc {
                 let json = outline::json(&outline::entries(&file.resolver(), file.get_root()));
                 return Ok(Passed::Outline(json));
             }
-            if page == STRUCTURE_ONLY {
+            if is_structure(page) {
                 let catalog = file.get_root();
                 let resolver = file.resolver();
                 let pages = outline::pages(&resolver, &catalog);
-                let json = structure::json(&resolver, &structure::TrailerView::of(&file), &pages);
+                let walked = now_ms();
+                // The page the reader is on: the pass names one, or else it is
+                // the page the host last drew. The walk follows that branch of
+                // the tree and reads that page; the map of the other 967 pages
+                // is a list of rows, and costs nothing.
+                let focused = structure_focus(page).or(self.focus_page);
+                let focus = focused
+                    .and_then(|i| pages.get(i as usize))
+                    .copied()
+                    .flatten();
+                let json = structure::json(&resolver, &structure::TrailerView::of(&file), &pages, focus);
+                // Where the pane's first wait went: the trailer and page tree,
+                // the walk over the objects it follows, then the JSON the pane
+                // parses. Two places read it — the console, and the pane's own
+                // readout, which cannot see the console.
+                let note = format!(
+                    "load {:.0} ms, pages {:.0} ms, walk {:.0} ms, {} objects, {} KiB{}",
+                    loaded - started,
+                    walked - loaded,
+                    now_ms() - walked,
+                    json.matches("\"kind\":").count(),
+                    json.len() / 1024,
+                    match focused {
+                        Some(i) => format!(", focus page {}", i + 1),
+                        None => String::new(),
+                    },
+                );
+                log_ms(&format!("structure: {note}"));
+                // `note` carries no quote or backslash to escape: it is counts,
+                // units and comma-separated labels.
+                let json = format!("{},\"log\":\"{note}\"}}", &json[..json.len() - 1]);
                 return Ok(Passed::Structure(json));
             }
             let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
             let resolver = file.resolver();
+            let pg = page + 1;
             // A page's `id`s are scoped to the page (`p34_`): a viewer may have
             // several pages inline at once, and `id`s are document-global.
             let scope = format!("p{page}_");
@@ -420,9 +647,21 @@ impl Doc {
             backend.set_source(Some(page_obj.get_ref()));
             render_page(&mut backend, &resolver, &page_obj, Transform2F::default())
                 .map_err(|e| e.to_string())?;
+            let drawn = now_ms();
             let failures = backend.image_failures().to_vec();
             let page = backend.finish();
             let svg = svg::combine(page, &scope);
+            // The same breakdown as the GPU line, for the path that answers in
+            // SVG: parse the objects the page reachable, walk its content
+            // stream, then write the document out.
+            log_ms(&format!(
+                "svg page {}: load {:.0} ms, draw {:.0} ms, finish {:.0} ms, {} KiB",
+                pg,
+                loaded - started,
+                drawn - loaded,
+                now_ms() - drawn,
+                svg.len() / 1024,
+            ));
             if failures.is_empty() {
                 return Ok(Passed::Page(svg));
             }
@@ -491,7 +730,7 @@ impl Doc {
             if page == OPEN_ONLY {
                 return Ok(Passed::Opened(file.num_pages()));
             }
-            if page == OUTLINE_ONLY || page == STRUCTURE_ONLY {
+            if page == OUTLINE_ONLY || is_structure(page) {
                 return Err("that pass draws no page".into());
             }
             let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
@@ -509,6 +748,129 @@ impl Doc {
                 (w.ceil() as u32).max(1),
                 (h.ceil() as u32).max(1),
             ))
+        })();
+        drop(reader);
+        (out, log.take())
+    }
+
+    /// The hit pass: the page drawn into a recorder instead of a scene.
+    ///
+    /// The same transform as `pass_scene` — `scale` device pixels per page
+    /// unit, the page at the origin — so a rectangle measured on the canvas is
+    /// a rectangle in the same coordinates the recorder tests against.
+    fn pass_hit(
+        &mut self,
+        page: u32,
+        rect: (f32, f32, f32, f32),
+        scale: f32,
+    ) -> (Result<Passed, String>, Vec<Range<usize>>) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale.clamp(0.01, 64.0)
+        } else {
+            1.0
+        };
+        let region = RectF::from_points(
+            Vector2F::new(rect.0.min(rect.2), rect.1.min(rect.3)),
+            Vector2F::new(rect.0.max(rect.2), rect.1.max(rect.3)),
+        );
+        let Doc { cache, render, .. } = self;
+        let (reader, log) = LazyReader::new(cache);
+        let out = (|| {
+            let file = File::load_data(
+                Borrowed(&reader),
+                b"",
+                viewer_options(),
+                NoCache,
+                NoCache,
+                NoLog,
+            )
+            .map_err(|e| e.to_string())?;
+            if page == OPEN_ONLY || page == OUTLINE_ONLY || is_structure(page) {
+                return Err("that pass records no page".into());
+            }
+            let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
+            let resolver = file.resolver();
+            let mut backend = hit::HitBackend::new(render, region);
+            let zoom = Transform2F::row_major(scale, 0.0, 0.0, 0.0, scale, 0.0);
+            render_page(&mut backend, &resolver, &page_obj, zoom).map_err(|e| e.to_string())?;
+            Ok(Passed::Hit(backend.json(page)))
+        })();
+        drop(reader);
+        (out, log.take())
+    }
+
+    /// The page's own content stream, operator by operator, with the index
+    /// the hit list uses. No backend: nothing is drawn, so it costs a parse.
+    fn pass_ops(&mut self, page: u32) -> (Result<Passed, String>, Vec<Range<usize>>) {
+        /// A page of the spec has a few thousand operators; a page that
+        /// claims a million is not one a reader will scroll.
+        const MAX_OPS: usize = 20000;
+        let Doc { cache, .. } = self;
+        let (reader, log) = LazyReader::new(cache);
+        let out = (|| {
+            let file = File::load_data(
+                Borrowed(&reader),
+                b"",
+                viewer_options(),
+                NoCache,
+                NoCache,
+                NoLog,
+            )
+            .map_err(|e| e.to_string())?;
+            if page == OPEN_ONLY || page == OUTLINE_ONLY || is_structure(page) {
+                return Err("that pass lists no page".into());
+            }
+            let page_obj = file.get_page(page).map_err(|e| e.to_string())?;
+            let resolver = file.resolver();
+            let mut list = String::with_capacity(4096);
+            list.push_str("{\"page\":");
+            list.push_str(&page.to_string());
+            list.push_str(",\"src\":\"");
+            {
+                let r = page_obj.get_ref();
+                list.push_str(&format!("{} {}", r.id, r.gen));
+            }
+            list.push_str("\"");
+            list.push_str(",\"ops\":[");
+            let mut n = 0usize;
+            let mut capped = false;
+            if let Some(contents) = page_obj.contents.as_ref() {
+                for (i, op) in contents.ops(&resolver).enumerate() {
+                    if i >= MAX_OPS {
+                        capped = true;
+                        break;
+                    }
+                    let Ok(op) = op else {
+                        // A stream that stops making sense ends here, the way
+                        // it ends the page.
+                        capped = true;
+                        break;
+                    };
+                    if i > 0 {
+                        list.push(',');
+                    }
+                    list.push('"');
+                    // JSON with the operator between the quotes: the text is
+                    // the content stream's own syntax.
+                    for c in hit::op_text(&op).chars() {
+                        match c {
+                            '"' => list.push_str("\\\""),
+                            '\\' => list.push_str("\\\\"),
+                            '\n' => list.push_str("\\n"),
+                            c if (c as u32) < 0x20 => list.push_str(&format!("\\u{:04x}", c as u32)),
+                            c => list.push(c),
+                        }
+                    }
+                    list.push('"');
+                    n = i + 1;
+                }
+            }
+            list.push_str("],\"count\":");
+            list.push_str(&n.to_string());
+            list.push_str(",\"truncated\":");
+            list.push_str(if capped { "true" } else { "false" });
+            list.push('}');
+            Ok(Passed::Ops(list))
         })();
         drop(reader);
         (out, log.take())

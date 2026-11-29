@@ -29,6 +29,12 @@ webgpu = [
 # No `native`: no filesystem, no environment, no GPU stack. The SVG backend is
 # pure Rust and produces a document the browser can display without a canvas.
 pdf_render = { path = "../render", default-features = false, features = ["svg"] }
+# The hit recorder (`src/hit.rs`) implements the backend trait, so it names the
+# geometry and glyph types that trait is written in — the same crates, at the
+# same revisions, that `pdf_render` uses.
+font = { git = "https://github.com/s3bk/font", rev = "5822d41d3921726ccec713101ee2ecb4d33a5b84", features = ["cff"] }
+pathfinder_content = { git = "https://github.com/servo/pathfinder" }
+pathfinder_geometry = { git = "https://github.com/servo/pathfinder" }
 # PNG for the raster layers, which are embedded in the page's SVG as data URLs.
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
@@ -50,6 +56,7 @@ web-sys = { version = "0.3", optional = true, features = [
     "Element",
     "HtmlCanvasElement",
     "Location",
+    "Performance",
     "Window",
 ] }
 

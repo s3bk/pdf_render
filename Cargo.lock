@@ -2692,9 +2692,12 @@ name = "pdf_web"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "font 0.1.0",
  "image",
  "js-sys",
  "log",
+ "pathfinder_content",
+ "pathfinder_geometry",
  "pdf",
  "pdf_render",
  "vello",

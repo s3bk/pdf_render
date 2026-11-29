@@ -33,7 +33,7 @@
 //! Object ids are `"<num>.<gen>"` — the same text `data-src` carries, so the
 //! page and the map speak one language without either looking anything up.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use pdf_render::pdf::object::{PlainRef, Resolve};
@@ -74,21 +74,46 @@ struct Node {
     incoming: Vec<PlainRef>,
 }
 
-/// The whole document's structure as JSON.
+/// The document's structure as JSON.
 ///
 /// `pages` is the page tree's leaves in order, `None` where a leaf would not
 /// parse — the same numbering `File::get_page` and the viewer's `?page=` use.
+///
+/// `focus` is the page the reader is on. With one, the walk follows the
+/// catalog down to that page and stops: the page tree is listed, but only the
+/// branch the reader is on is followed, and only the focused page's
+/// `/Contents`, `/Resources` and fonts are read. Without one (no page open
+/// yet, or a caller reading the map for its own sake), every page is followed
+/// — which on a 968-page book means resolving several thousand objects, and
+/// is why the viewer always names a page.
 pub fn json(
     r: &impl Resolve,
     trailer: &TrailerView,
     pages: &[Option<PlainRef>],
+    focus: Option<PlainRef>,
 ) -> String {
+    // The branch to the focused page: it, and every `/Parent` above it. The
+    // page tree has to be listed either way; this is what decides which of
+    // its children are *read*.
+    let mut path: HashSet<PlainRef> = HashSet::new();
+    if let Some(leaf) = focus {
+        let mut at = Some(leaf);
+        while let Some(node) = at {
+            if path.len() > 64 || !path.insert(node) {
+                break;
+            }
+            at = parent(r, node);
+        }
+    }
+
     let mut walk = Walk {
         r,
         nodes: Vec::new(),
         index: HashMap::new(),
         queue: VecDeque::new(),
         capped: false,
+        focus,
+        path,
     };
 
     // The trailer is not an object, so it is listed as one row set: what the
@@ -107,8 +132,12 @@ pub fn json(
     }
     // The root is listed first (it is the first thing queued), so the map
     // starts at the catalog rather than at whatever object number is smallest.
+    // Every page is a row either way; with a focus, only that one page (and
+    // the branch of the tree above it) is read.
     for page in pages.iter().flatten() {
-        walk.enqueue(*page);
+        if focus.map_or(true, |f| *page == f) {
+            walk.enqueue(*page);
+        }
     }
     while let Some(next) = walk.queue.pop_front() {
         walk.visit(next);
@@ -215,6 +244,12 @@ struct Walk<'a, R> {
     index: HashMap<PlainRef, usize>,
     queue: VecDeque<PlainRef>,
     capped: bool,
+    /// The page the reader is on, if any: the only page leaf whose contents
+    /// are read.
+    focus: Option<PlainRef>,
+    /// The focused page and the page-tree nodes above it — the branch of the
+    /// tree the walk follows instead of all of it.
+    path: HashSet<PlainRef>,
 }
 
 impl<R: Resolve> Walk<'_, R> {
@@ -245,6 +280,15 @@ impl<R: Resolve> Walk<'_, R> {
         };
         for entry in &node.entries {
             if let Some(target) = entry.target {
+                // A focused walk reads one branch of the page tree. The rows
+                // of every branch are still written, but only the one the
+                // reader is on is followed.
+                if self.focus.is_some()
+                    && entry.key.starts_with("/Kids/")
+                    && !self.path.contains(&target)
+                {
+                    continue;
+                }
                 self.enqueue(target);
             }
         }
@@ -296,6 +340,11 @@ impl<R: Resolve> Walk<'_, R> {
     ) {
         for (key, value) in dict.iter() {
             if self.full(entries) {
+                // The rest of a page tree is a list, not a read: with a focus
+                // the branches below it are not followed at all.
+                if self.focus.is_some() && key.as_str() == "Kids" {
+                    continue;
+                }
                 // The list is capped; the graph is not. An edge the rows
                 // cannot show is still an edge — a page's `/Resources` sits
                 // last in the dictionary as often as not — so the object
@@ -390,6 +439,19 @@ impl<R: Resolve> Walk<'_, R> {
                 entries.push(Entry { key, value: cut(&scalar(other)), target: None });
             }
         }
+    }
+}
+
+/// The `/Parent` of `node`, when it has one: the branch from the catalog down
+/// to a page is found by going up from the page, a handful of objects, where
+/// walking the page tree from the root to find it costs one resolve per node.
+fn parent(r: &impl Resolve, node: PlainRef) -> Option<PlainRef> {
+    match r.resolve(node).ok()? {
+        Primitive::Dictionary(dict) => match dict.get("Parent") {
+            Some(Primitive::Reference(p)) => Some(*p),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

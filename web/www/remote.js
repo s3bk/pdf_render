@@ -12,7 +12,10 @@ const waiting = new Map();
 
 function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    // The build this module was loaded with (`remote.js?v=…`), passed on: the
+    // worker script and the module it imports are cache keys of their own.
+    const build = new URLSearchParams(new URL(import.meta.url).search).get('v');
+    worker = new Worker(new URL(`./worker.js${build ? `?v=${build}` : ''}`, import.meta.url), { type: 'module' });
     worker.onmessage = (event) => {
         const { id, ok, value, error } = event.data || {};
         const job = waiting.get(id);
@@ -99,9 +102,10 @@ export class Remote {
         return reply.got;
     }
 
-    /** The object graph, as `pdf_structure` returns it (already JSON). */
-    async structure() {
-        const reply = await call('structure');
+    /** The object graph, as `pdf_structure` returns it (already JSON), scoped
+     *  to `page` when the caller names one. */
+    async structure(page) {
+        const reply = await call('structure', { page });
         this.#stats(reply);
         return reply.structure || null;
     }
@@ -110,6 +114,19 @@ export class Remote {
         const reply = await call('outline');
         this.#stats(reply);
         return reply.entries || [];
+    }
+
+    /** A page's content stream, numbered (`doc.js` `ops()`' shape). */
+    async ops(index) {
+        const reply = await call('content', { index });
+        this.#stats(reply);
+        return reply.ops || null;
+    }
+
+    /** One stream object, decoded, as text. */
+    async stream(id, gen) {
+        const reply = await call('stream', { id, gen });
+        return reply.text || '';
     }
 
     free() {

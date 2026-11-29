@@ -54,6 +54,16 @@ pub fn page_refs(r: &impl Resolve, tree: &PageTree, out: &mut Vec<Option<PlainRe
     if depth > 64 || out.len() >= MAX_PAGES {
         return;
     }
+    // A node whose `/Kids` are exactly its `/Count` is one flat level of pages:
+    // every kid is a leaf, and asking the file to confirm it costs an object
+    // read per page — 968 of them for a book, and most books are laid out this
+    // way. A tree that nests admits more pages below it than it lists, so a
+    // count that differs sends us down the careful path.
+    if !tree.kids.is_empty() && tree.count as usize == tree.kids.len() {
+        let room = MAX_PAGES - out.len();
+        out.extend(tree.kids.iter().take(room).map(|kid| Some(kid.get_inner())));
+        return;
+    }
     for kid in &tree.kids {
         if out.len() >= MAX_PAGES {
             return;

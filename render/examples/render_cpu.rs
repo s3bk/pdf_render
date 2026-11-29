@@ -27,10 +27,20 @@ fn main() {
         .cloned()
         .unwrap_or_else(|| format!("page{}.png", page_nr));
 
-    let file = FileOptions::cached().open(path).expect("cannot open the file");
+    // The same limits the viewer uses (`pdf_web::viewer_options`): `strict`'s
+    // 1 MiB `object_size_limit` counts *decoded* bytes, so it refuses a
+    // perfectly ordinary 785×568 JPEG and the page loses its picture without
+    // a word.
+    let mut opts = pdf::object::ParseOptions::strict();
+    opts.object_size_limit = 64 * 1024 * 1024;
+    opts.max_img_dim = 8192;
+    let file = FileOptions::cached()
+        .parse_options(opts)
+        .open(path)
+        .expect("cannot open the file");
     let resolver = file.resolver();
-    if std::env::var_os("STANDARD_FONTS").is_none() && !std::path::Path::new("fonts").is_dir() {
-        std::env::set_var("STANDARD_FONTS", std::env::temp_dir());
+    if std::env::var_os("STANDARD_FONTS").is_none() {
+        std::env::set_var("STANDARD_FONTS", "/home/hematite/task-clones/pdf_render/standard_fonts");
     }
     let mut cache = Cache::<OutlineBuilder>::new(OutlineBuilder::default());
 

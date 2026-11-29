@@ -112,6 +112,26 @@ pub fn mem_free(ptr: *mut u8, len: u32) {
 /// One document, the bytes of it that have arrived, and — once the page has
 /// handed one over — the GPU that draws it.
 ///
+/// A pass's `Ready` as the flat range table [`Viewer::needs`] hands out:
+/// `[start, len, …]`, or `null` when the pass has nothing left to fetch.
+fn pass_table(ready: Ready, doc: &Doc) -> Result<Option<Vec<u32>>, JsError> {
+    match ready {
+        Ready::Need(ranges) => {
+            let mut flat = Vec::with_capacity(ranges.len() * 2);
+            for r in ranges {
+                flat.push(r.start as u32);
+                flat.push(r.len() as u32);
+            }
+            Ok(Some(flat))
+        }
+        Ready::Failed => Err(JsError::new(
+            &doc.error().unwrap_or("the pass could not run").to_string(),
+        )),
+        Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Hit
+        | Ready::Ops => Ok(None),
+    }
+}
+
 /// The device is made before the document is (`GpuDevice.new()`, an `async`
 /// that no method here sits inside) and handed over by [`Viewer::attach`]. That
 /// asymmetry is the point: nothing on `Viewer` is `async`, so no call can leave
@@ -249,7 +269,7 @@ impl Viewer {
         // The outline and the structure are read, not drawn, and they are the
         // same pass for either renderer: take the SVG path's, which builds
         // neither a scene nor a cache it will not use.
-        let ready = if page >= crate::STRUCTURE_ONLY {
+        let ready = if crate::is_structure(page) {
             self.doc.prepare(page)
         } else {
             self.doc.prepare_scene(page, scale)
@@ -263,11 +283,65 @@ impl Viewer {
                 }
                 Ok(Some(flat))
             }
-            Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure => Ok(None),
+            // Never reached from here: the hit and the stream passes have their
+            // own entry points in `abi.rs`, which ask this question themselves.
+            Ready::Page | Ready::Opened(_) | Ready::Outline | Ready::Structure | Ready::Hit
+            | Ready::Ops => Ok(None),
             Ready::Failed => Err(JsError::new(
                 &self.doc.error().unwrap_or("the document could not be rendered").to_string(),
             )),
         }
+    }
+
+    /// The hit pass, on a click: re-run `page` and find the operators that
+    /// painted inside `rect` — `x0 y0 x1 y1` in **device pixels**, the space
+    /// [`Viewer::draw`] draws the page in at `scale`.
+    ///
+    /// The protocol is [`Viewer::needs`]': a range table to fetch and the call
+    /// again, or `null` when the pass is over and [`Viewer::hit`] has the
+    /// answer. Nothing is rasterised: the pass walks the page and asks each
+    /// paint whether its box touches the rectangle.
+    pub fn hit_needs(
+        &mut self,
+        page: u32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        scale: f32,
+    ) -> Result<Option<Vec<u32>>, JsError> {
+        let ready = self.doc.prepare_hit(page, (x0, y0, x1, y1), scale);
+        pass_table(ready, &self.doc)
+    }
+
+    /// What [`Viewer::hit_needs`] found, as JSON, or `undefined` if that pass
+    /// has not run since the last one.
+    pub fn hit(&mut self, page: u32) -> Option<String> {
+        self.doc.take_hit(page)
+    }
+
+    /// `page`'s own content stream as numbered operators, exactly like
+    /// [`Viewer::needs`] but with nothing drawn: the pass a reader waits for
+    /// when the hit list says "op 4121".
+    pub fn ops_needs(&mut self, page: u32) -> Result<Option<Vec<u32>>, JsError> {
+        let ready = self.doc.prepare_ops(page);
+        pass_table(ready, &self.doc)
+    }
+
+    /// The operator listing [`Viewer::ops_needs`] just built, as JSON, or
+    /// `undefined` if it has not run.
+    pub fn ops(&mut self, page: u32) -> Option<String> {
+        self.doc.take_ops(page)
+    }
+
+    /// One stream object, decoded, as text, so an object in the structure pane
+    /// can be read and not only named. `id` and `gen` are its own numbers;
+    /// the result is capped at 256 KiB and a binary stream comes out as lossy
+    /// text, readable enough to recognise it by.
+    pub fn stream(&mut self, id: u32, gen: u32) -> Result<String, JsError> {
+        self.doc
+            .stream(id as u64, gen as u64)
+            .map_err(|e| JsError::new(&e))
     }
 
     /// Draw the page `needs` just prepared onto `canvas`, at the size the pass
@@ -286,9 +360,11 @@ impl Viewer {
         canvas: HtmlCanvasElement,
         scale: f32,
     ) -> Result<Option<Vec<u32>>, JsError> {
+        let built = crate::gpu::now_ms();
         let Some((scene, w, h)) = self.scene(page, scale) else {
             return Ok(None);
         };
+        let scene_ms = crate::gpu::now_ms() - built;
         let Some(device) = self.gpu.as_ref() else {
             return Err(JsError::new("no GPU device: attach one before drawing"));
         };
@@ -296,8 +372,19 @@ impl Viewer {
         let Some(gpu) = device.as_mut() else {
             return Err(JsError::new("the GPU device was released"));
         };
+        let drawing = crate::gpu::now_ms();
         gpu.draw(page, &canvas, &scene, w, h)
             .map_err(|e| JsError::new(&e))?;
+        let draw_ms = crate::gpu::now_ms() - drawing;
+        let timing = gpu.timing;
+        web_sys::console::log_1(&JsValue::from_str(&format!(
+            "gpu page {}: scene {:.0} ms, render {:.0} ms, blit {:.0} ms, setup {:.0} ms, {w}x{h} device px",
+            page + 1,
+            scene_ms,
+            timing.render,
+            timing.blit,
+            draw_ms - timing.render - timing.blit,
+        )));
         Ok(Some(vec![w, h]))
     }
 

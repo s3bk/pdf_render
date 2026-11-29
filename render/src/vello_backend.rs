@@ -452,6 +452,27 @@ impl<'a> VelloBackend<'a> {
                     ));
                 }
             }
+            {
+                // What the brush actually carries: a geometry that is right and
+                // a buffer that is empty or fully transparent both paint nothing.
+                let d: &[u8] = brush.image.data.as_ref();
+                let px = (brush.image.width as usize) * (brush.image.height as usize);
+                let mut nonzero = 0usize;
+                let mut alpha_zero = 0usize;
+                for i in 0..px.min(d.len() / 4) {
+                    let p = &d[i * 4..i * 4 + 4];
+                    if p[0] != 0 || p[1] != 0 || p[2] != 0 {
+                        nonzero += 1;
+                    }
+                    if p[3] == 0 {
+                        alpha_zero += 1;
+                    }
+                }
+                println!(
+                    "gpu image data: {} byte(s) for {} px ({} expected), {nonzero} non-black, {alpha_zero} a=0, first {:?}",
+                    d.len(), px, px * 4, &d[..d.len().min(8)]
+                );
+            }
             println!(
                 "gpu image {}x{} {}: px box x {:.2}..{:.2} y {:.2}..{:.2}, matrix [{:.6} {:.6} {:.6} {:.6} {:.3} {:.3}] view {}x{} clip {clip:?}{chain}",
                 brush.image.width, brush.image.height,

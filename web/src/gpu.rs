@@ -44,6 +44,25 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Where the last page's draw time went, in milliseconds on the browser's own
+/// clock (`performance.now()`), so a host can print it beside its own numbers.
+#[derive(Default, Clone, Copy)]
+pub struct Timing {
+    /// vello's `render_to_texture`: encoding, atlas uploads, the render pass.
+    pub render: f64,
+    /// Everything after it: the frame, the blit, the submit and the present.
+    pub blit: f64,
+}
+
+/// `performance.now()`, in milliseconds. `std::time::Instant` has no clock on
+/// `wasm32-unknown-unknown` and panics when asked for one.
+pub fn now_ms() -> f64 {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map(|p| p.now())
+        .unwrap_or(0.0)
+}
+
 /// The device, the renderer, and one surface per page canvas.
 pub struct Gpu {
     instance: wgpu::Instance,
@@ -63,6 +82,9 @@ pub struct Gpu {
     target: Option<Target>,
     /// Page number → the canvas showing it.
     slots: HashMap<u32, Slot>,
+    /// How long the last page spent being rendered and being put on its
+    /// canvas. The host logs it; nothing in here decides anything from it.
+    pub timing: Timing,
 }
 
 struct Target {
@@ -192,6 +214,7 @@ impl Gpu {
             bind_layout,
             target: None,
             slots: HashMap::new(),
+            timing: Timing::default(),
         })
     }
 
@@ -415,6 +438,7 @@ impl Gpu {
             }
         }
 
+        let draw_started = now_ms();
         self.renderer
             .render_to_texture(
                 &self.device,
@@ -431,7 +455,9 @@ impl Gpu {
                 },
             )
             .map_err(|e| format!("the page could not be drawn: {e}"))?;
+        self.timing.render = now_ms() - draw_started;
 
+        let blit_started = now_ms();
         let target = self.target.as_ref().expect("just made");
         let slot = self.slots.get(&page).expect("just made");
         let frame = match slot.surface.get_current_texture() {
@@ -442,6 +468,7 @@ impl Gpu {
             // nothing is lost but this frame.)
             wgpu::CurrentSurfaceTexture::Outdated => {
                 slot.surface.configure(&self.device, &slot.config);
+                self.timing.blit = now_ms() - blit_started;
                 return Ok(());
             }
             other => return Err(format!("no frame to draw on: {other:?}")),
@@ -477,6 +504,7 @@ impl Gpu {
         }
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
+        self.timing.blit = now_ms() - blit_started;
         Ok(())
     }
 

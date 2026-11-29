@@ -472,6 +472,11 @@ body.swap #main { order: 2; }
     padding: 0 .25rem; font: inherit; border-radius: 3px;
 }
 .hp-head .hp-btn:hover { background: var(--hover); color: var(--ink); }
+/* An icon, not a word: the head already carries an object id and a count. */
+.hp-head .hp-ic { width: 20px; height: 20px; padding: 0; display: grid; place-items: center; }
+/* `display: grid` beats the UA rule for `hidden`; say it again. */
+.hp-head .hp-ic[hidden] { display: none; }
+.hp-head .hp-ic svg { width: 13px; height: 13px; }
 .hp-head .hp-x { margin-left: auto; font-size: 14px; line-height: 1; }
 #hitlist { max-height: 38vh; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .hp-op { display: flex; gap: .5rem; padding: .05rem .5rem; cursor: pointer; white-space: nowrap; }
@@ -693,6 +698,9 @@ body.swap #main { order: 2; }
     <div id="hitpane" hidden>
         <div class="hp-head">
             <span id="hithead"></span>
+            <button class="hp-btn hp-ic" id="hittab" hidden title="open in a new tab" aria-label="open in a new tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+            </button>
             <button class="hp-btn" id="hitops" hidden title="back to the operators">ops</button>
             <button class="hp-btn hp-x" id="hitclose" title="clear (Esc)" aria-label="clear the operators">×</button>
         </div>
@@ -776,7 +784,7 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // URL that never changes, so a browser keeps the last one it saw until the URL
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
-const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '83';
+const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '84';
 
 // ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
 // asked for past the cache: when it names a build this page does not know, the
@@ -2170,6 +2178,21 @@ function structureReset() {
  *  it waits for a quiet moment (`scheduleStructure`), and the listing is built
  *  in slices (`drawStructure`) so input is served between them. */
 let structTimer = 0, structWait = 0;
+let structWant = 0;                // bumped when the reader asks for another focus
+
+/** Walk the graph again for the page the reader is on now.
+ *
+ *  A focused walk holds one page's branch and that page's own objects; every
+ *  other page is only a row. Moving the selection to a page the walk has not
+ *  been through therefore needs the walk redone with that page in hand — one
+ *  page's worth of work, not the book's — and the selection, held in
+ *  `structSel`, is put back by the rebuild when the block exists. */
+function rereadStructure() {
+    if (!structOpen) { structOpen = true; applyStruct(); }
+    structWant++;
+    structJson = null;
+    if (!structReading) ensureStructure();
+}
 
 function busyNow() {
     return !!hitDrag || state.busy || state.mounting.size > 0 || !state.doc;
@@ -2204,6 +2227,7 @@ async function ensureStructure() {
     structList.textContent = "";
     structNote("reading the structure …");
     const mine = gen;
+    const want = structWant;
     const wid = workBegin("structure: reading the graph");
     let again = false;
     try {
@@ -2223,6 +2247,11 @@ async function ensureStructure() {
             if (mine === gen && state.doc === doc) structNote("reading the structure … (the page comes first)");
             return;
         }
+        // The reader moved to another page while this walk was running: its
+        // answer is for the page they left, so it is dropped and the walk is
+        // asked again — building the listing for a focus that is gone would be
+        // work thrown away and a selection that lands nowhere.
+        if (structWant !== want) { again = true; return; }
         // How long the graph took and how big it came out: the pane is the one
         // wait a reader sees without asking for anything, so it stays known.
         document.body.dataset.structure =
@@ -2238,7 +2267,7 @@ async function ensureStructure() {
     } finally {
         structReading = false;
         workEnd(wid);
-        if (again) scheduleStructure(400);
+        if (again || structWant !== want) scheduleStructure(400);
     }
 }
 
@@ -2404,14 +2433,32 @@ async function drawStructure(wid = 0, mine = gen) {
         const go = document.createElement("button");
         go.type = "button";
         go.textContent = `page ${p.n}`;
-        go.onclick = () => { show(p.n - 1); if (p.id) selectObject(p.id, null); };
+        // The whole row goes there, not only the number: the id beside it is
+        // the same page object, and a click that lands on it must not look like
+        // it did nothing.
+        const visit = () => {
+            show(p.n - 1);
+            if (!p.id) return;
+            // The graph is walked from the page the reader was on, so a row for
+            // any other page names an object the listing does not hold: it could
+            // be selected and nothing else would happen. Ask for that page's
+            // branch and the walk finds the object, the rebuild leaving the
+            // selection — and the scroll — on it.
+            const known = structBy.has(p.id);
+            selectObject(p.id, null);
+            if (!known) rereadStructure();
+        };
+        go.onclick = visit;
+        row.onclick = visit;
+        row.title = `go to page ${p.n}`;
+        row.style.cursor = "pointer";
         const id = document.createElement("span");
         id.className = "st-v";
         id.textContent = p.id || "—";
         row.append(go, id);
         if (p.id) {
             id.style.cursor = "pointer";
-            id.onclick = () => selectObject(p.id, null);
+            id.onclick = visit;
         }
         frag.appendChild(row);
         if (performance.now() - since > STRUCT_SLICE) {
@@ -2506,7 +2553,12 @@ function describeSel() {
     if (structOp != null) add(` · op ${structOp}`);
     // The object's bytes, when it has any: a stream is a claim a reader can
     // check, and the hit list's "op 4121" is only useful if op 4121 can be read.
-    if (state.doc && typeof state.doc.stream === "function") {
+    const selNode = structBy.get(structSel);
+    // Only a stream has a stream to read: offering it on a dictionary invites a
+    // click whose only answer is "not a stream". An object the focused walk
+    // never read is unknown, and keeps the offer.
+    if (state.doc && typeof state.doc.stream === "function" &&
+        (!selNode || selNode.kind === "stream")) {
         const btn = document.createElement("button");
         btn.className = "hp-btn";
         btn.style.font = "inherit";
@@ -2547,11 +2599,13 @@ function selectObject(id, op, res, by) {
     if (block && !block.hidden) block.scrollIntoView({ block: "nearest" });
     describeSel();
     showInk(id, structOp);
-    // The object may not be drawn on a page that is in the DOM: if a page
-    // object reads it, go there, and the render's end puts the ink back.
-    if (structRes == null && !document.querySelector(`.page [data-src="${CSS.escape(id)}"]`)) {
+    const pageOf = new Map(structJson ? structJson.pages.filter((p) => p.id).map((p) => [p.id, p.n - 1]) : []);
+    // A page object *is* a page: selecting one goes there. Anything else that is
+    // not drawn on a mounted page follows whatever page places it.
+    if (pageOf.has(id)) {
+        show(pageOf.get(id));
+    } else if (structRes == null && !document.querySelector(`.page [data-src="${CSS.escape(id)}"]`)) {
         const node = structBy.get(id);
-        const pageOf = new Map(structJson ? structJson.pages.filter((p) => p.id).map((p) => [p.id, p.n - 1]) : []);
         for (const from of (node && node.in) || []) {
             if (pageOf.has(from)) { show(pageOf.get(from)); break; }
         }
@@ -2645,7 +2699,7 @@ pages.addEventListener("click", (e) => {
 // whose ink lands there. On the click only: a page turn never pays for it.
 
 const hitPane = $("hitpane"), hitList = $("hitlist"), hitStream = $("hitstream");
-const hitHead = $("hithead"), hitOpsBtn = $("hitops");
+const hitHead = $("hithead"), hitOpsBtn = $("hitops"), hitTabBtn = $("hittab");
 let hitPage = null;        // which page the list is about, 0-based
 let hitRatio = 1;          // its canvas: device pixels per CSS pixel
 let hitPageSrc = null;     // the page's own content stream, "id gen"
@@ -2740,6 +2794,8 @@ async function askHit(pageEl, canvas, rect) {
     hitStream.hidden = true;
     hitList.hidden = false;
     hitOpsBtn.hidden = true;
+    hitTab = null;
+    hitTabBtn.hidden = true;
     hitList.textContent = "";
     hitHead.textContent = `page ${k + 1}: reading…`;
     const wid = workBegin(`page ${k + 1}: finding what painted there`);
@@ -2837,9 +2893,11 @@ async function readStream(k, src, marks) {
             if (page && (!src || page.src === src)) {
                 hitPageSrc = page.src;
                 hitStream.textContent = "";
+                const title = `page ${k + 1} contents · object ${page.src}`;
                 renderNumbered(page, new Set(marks));
-                hitStream.prepend(noteLine(`page ${k + 1} contents · object ${page.src}` +
+                hitStream.prepend(noteLine(title +
                     (page.truncated ? " · truncated" : "")));
+                offerTab(title, (page.ops || []).length >= STREAM_TAB_OPS, () => numberedText(page));
                 return;
             }
         }
@@ -2851,6 +2909,7 @@ async function readStream(k, src, marks) {
         hitStream.prepend(noteLine(`object ${id} ${gen}` +
             (marks.length ? ` · hit operators ${marks.join(", ")}` : "") +
             ` · operators of a form are numbered inside it`));
+        offerTab(`object ${id} ${gen}`, text.length >= STREAM_TAB_CHARS, () => text);
     } catch (e) {
         hitStream.textContent = String(e && e.message ? e.message : e);
     }
@@ -2862,6 +2921,48 @@ function noteLine(text) {
     note.textContent = text;
     return note;
 }
+
+/** A stream longer than this many characters — or operations, for a numbered
+ *  page — is not read in a 300px column: past it the pane also offers the text
+ *  in a tab of its own, where find, wrap and the scrollbar are the browser's.
+ *  `make` runs on the click only: a page's contents can be a megabyte, and
+ *  nothing pays for that unless a tab is asked for. */
+const STREAM_TAB_CHARS = 10000;
+const STREAM_TAB_OPS = 400;
+let hitTab = null;                    // { title, make } for the stream on show
+
+function offerTab(title, large, make) {
+    hitTab = large ? { title, make } : null;
+    hitTabBtn.hidden = !large;
+    if (large) hitTabBtn.title = `${title} — open in a new tab`;
+}
+
+/** The stream text in a tab of its own. A blob of `text/plain` would lose the
+ *  title and the monospace, so the new window is given a document with both.
+ *  Opened from the click, so the popup is the reader's own and not blocked. */
+function openTextTab(title, text) {
+    const w = window.open("", "_blank");
+    if (!w) return false;
+    w.document.title = title;
+    const style = w.document.createElement("style");
+    style.textContent = "html{color-scheme:light dark}" +
+        "body{margin:0;padding:12px 16px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;" +
+        "white-space:pre;tab-size:4}";
+    const pre = w.document.createElement("pre");
+    pre.style.margin = "0";
+    pre.textContent = text;
+    w.document.head.append(style);
+    w.document.body.append(pre);
+    return true;
+}
+
+hitTabBtn.onclick = () => {
+    if (!hitTab) return;
+    const { title, make } = hitTab;
+    if (openTextTab(title, make())) return;
+    // A blocked popup is otherwise a button that does nothing.
+    hitStream.append(noteLine(`${title} · the browser blocked the tab`));
+};
 
 /** Numbers and operator text, one per line — as text, with an element only
  *  for the operators that painted, because a page is 20 000 lines. */
@@ -2895,11 +2996,24 @@ function renderRaw(text) {
     hitStream.appendChild(pre);
 }
 
+/** The numbered lines of a page's contents as one string, for its tab: the
+ *  pane numbers them to mark the ones that painted, and the tab is the same
+ *  text with nothing marked. */
+function numberedText(page) {
+    const ops = page.ops || [];
+    const width = String(ops.length).length;
+    let out = "";
+    for (let i = 0; i < ops.length; i++) out += `${String(i).padStart(width, " ")}  ${ops[i]}\n`;
+    return out;
+}
+
 function clearHit() {
     hitAsk++;
     hitPage = null; hitPageSrc = null; hitOps_ = [];
     hitPane.hidden = true;
     hitOpsBtn.hidden = true;
+    hitTab = null;
+    hitTabBtn.hidden = true;
     hitStream.hidden = true;
     hitList.hidden = false;
     hitList.textContent = "";
@@ -2912,6 +3026,7 @@ hitOpsBtn.onclick = () => {
     hitStream.hidden = true;
     hitList.hidden = false;
     hitOpsBtn.hidden = true;
+    hitTabBtn.hidden = true;      // the tab was the stream's, and the list is back
 };
 window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !hitPane.hidden && document.activeElement !== $("structfind")) clearHit();
@@ -2926,15 +3041,29 @@ async function readObjectStream(id) {
     if (!num) return;
     if (!structOpen) { structOpen = true; applyStruct(); }
     hitPage = state.page; hitPageSrc = null;
+    // The pane itself, not only the box inside it: the struct pane is a
+    // sibling of the hit list, and a stream read from *there* used to write its
+    // text into a pane that stayed hidden — the click looked like nothing.
+    hitPane.hidden = false;
+    hitHead.textContent = `object ${id}`;
     hitStream.hidden = false;
     hitList.hidden = true;
-    hitOpsBtn.hidden = false;
+    hitOpsBtn.hidden = true;      // a raw object stream has no numbered ops list
     hitStream.textContent = "reading…";
+    hitTab = null;
+    hitTabBtn.hidden = true;
     try {
         const text = await doc.stream(num, gen || 0);
         hitStream.textContent = "";
+        if (!text) {
+            // A stream that decodes to nothing is an answer too, and a blank
+            // pane is not a way to say it.
+            hitStream.appendChild(noteLine(`object ${id} · the stream is empty`));
+            return;
+        }
         renderRaw(text);
-        hitStream.prepend(noteLine(`object ${id} · decoded stream`));
+        hitStream.prepend(noteLine(`object ${id} · decoded stream · ${text.length} characters`));
+        offerTab(`object ${id} · stream`, text.length >= STREAM_TAB_CHARS, () => text);
     } catch (e) {
         hitStream.textContent = String(e && e.message ? e.message : e);
     }

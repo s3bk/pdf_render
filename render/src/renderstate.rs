@@ -466,6 +466,10 @@ impl<'a, R: Resolve, B: Backend> RenderState<'a, R, B> {
                 let mode = self.blend_mode_fill();
                 match *xobject {
                     XObject::Image(ref im) => {
+                        eprintln!(
+                            "IMAGE DO: obj={:?} {}x{} mask={} filters={:?}",
+                            xobject_ref, im.width, im.height, im.image_mask, im.inner.info.filters
+                        );
                         if im.image_mask {
                             // A stencil paints in the current fill colour: the
                             // fill is not a colour the image carries, it is
