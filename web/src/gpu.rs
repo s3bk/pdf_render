@@ -252,6 +252,87 @@ impl Gpu {
         self.draw_page(page, canvas, &scene, w, h)
     }
 
+    /// `?gputest=1`: the same three rectangles, with clip layers — the one
+    /// part of a page's scene a page of plain fills does not use.
+    ///
+    /// * 0 — no layer (the plain test above, again).
+    /// * 1 — one layer around all three, clipped by the page rectangle.
+    /// * 2 — a layer per rectangle, clipped by that rectangle grown by 8px.
+    /// * 3 — one layer around all three, clipped by a world-sized rectangle
+    ///   (±1e7): blank too means a clip layer cannot be composited on this
+    ///   device, whatever it is clipped by.
+    ///
+    /// Nothing else in the scene can explain a blank page: plain paths, plain
+    /// fills, no page content.
+    pub fn rect_test_clip(
+        &mut self,
+        page: u32,
+        canvas: &HtmlCanvasElement,
+        w: u32,
+        h: u32,
+        variant: u32,
+    ) -> Result<(), String> {
+        let (fw, fh) = (w as f64, h as f64);
+        // Three bands, red / blue / green, the same as `rect_test`'s.
+        let bands: Vec<(vello::kurbo::Rect, (u8, u8, u8))> = (0..3u32)
+            .map(|i| {
+                let y0 = fh * (0.15 + i as f64 * 0.25);
+                let (x0, x1, c) = match i {
+                    0 => (0.05, 0.45, (220, 40, 60)),
+                    1 => (0.30, 0.70, (40, 120, 220)),
+                    _ => (0.55, 0.95, (30, 170, 80)),
+                };
+                (
+                    vello::kurbo::Rect::new(fw * x0, y0, fw * x1, y0 + fh * 0.25),
+                    c,
+                )
+            })
+            .collect();
+        let page_rect = vello::kurbo::Rect::new(0.0, 0.0, fw, fh);
+        let world = vello::kurbo::Rect::new(-1.0e7, -1.0e7, 1.0e7, 1.0e7);
+        let mut scene = vello::Scene::new();
+        let outer = match variant {
+            1 => Some(&page_rect),
+            3 => Some(&world),
+            _ => None,
+        };
+        if let Some(clip) = outer {
+            scene.push_clip_layer(vello::peniko::Fill::NonZero, vello::kurbo::Affine::IDENTITY, clip);
+        }
+        for (r, (cr, cg, cb)) in &bands {
+            if variant == 2 {
+                let grown = vello::kurbo::Rect::new(r.x0 - 8.0, r.y0 - 8.0, r.x1 + 8.0, r.y1 + 8.0);
+                scene.push_clip_layer(
+                    vello::peniko::Fill::NonZero,
+                    vello::kurbo::Affine::IDENTITY,
+                    &grown,
+                );
+            }
+            scene.fill(
+                vello::peniko::Fill::NonZero,
+                vello::kurbo::Affine::IDENTITY,
+                vello::peniko::color::AlphaColor::from_rgba8(*cr, *cg, *cb, 255),
+                None,
+                r,
+            );
+            if variant == 2 {
+                scene.pop_layer();
+            }
+        }
+        if outer.is_some() {
+            scene.pop_layer();
+        }
+        web_sys::console::log_1(&JsValue::from_str(&format!(
+            "gpu cliptest {variant}: {} layer(s) pushed",
+            match variant {
+                1 | 3 => 1,
+                2 => 3,
+                _ => 0,
+            }
+        )));
+        self.draw_page(page, canvas, &scene, w, h)
+    }
+
     fn draw_page(
         &mut self,
         page: u32,

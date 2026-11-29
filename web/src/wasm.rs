@@ -334,6 +334,27 @@ impl Viewer {
             .map_err(|e| JsError::new(&e))
     }
 
+    /// `?gputest=1`: the same rectangles, with `variant` way of pushing clip
+    /// layers — see [`Gpu::rect_test_clip`].
+    pub fn rect_test_clip(
+        &mut self,
+        page: u32,
+        canvas: HtmlCanvasElement,
+        w: u32,
+        h: u32,
+        variant: u32,
+    ) -> Result<(), JsError> {
+        let Some(device) = self.gpu.as_ref() else {
+            return Err(JsError::new("no GPU device: attach one before drawing"));
+        };
+        let mut device = device.borrow_mut();
+        let Some(gpu) = device.as_mut() else {
+            return Err(JsError::new("the GPU device was released"));
+        };
+        gpu.rect_test_clip(page, &canvas, w, h, variant)
+            .map_err(|e| JsError::new(&e))
+    }
+
     /// Forget the surface of `page`: its canvas has left the document.
     pub fn release(&mut self, page: u32) {
         if let Some(device) = self.gpu.as_ref() {

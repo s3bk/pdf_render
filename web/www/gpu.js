@@ -91,16 +91,37 @@ function demoCanvas() {
     }
 }
 
-/** `?gputest=1`: draw the first page once for each way of pushing clip
- *  chains, and read the canvas back after each. There is no WebGPU here to
- *  try this on, so one load has to answer all of it: `all` is the page as
- *  shipped, `bbox` hands the same numbers over as a rectangle (paints → the
- *  decoded path is at fault, blank → the numbers are), `huge` clips by
- *  nothing at all (blank too → a clip layer cannot be composited on this
- *  device, whatever it is clipped by), and `none` is the control that is
+/** `?gputest=1`: four plain-rectangle scenes with 0/1/3 clip layers, then
+ *  the first page drawn each way of pushing clip chains, reading the canvas
+ *  back after each. There is no WebGPU here to try this on, so one load has
+ *  to answer all of it. The rectangles say whether a clip *layer* paints at
+ *  all on this device (`gpu cliptest N`); the page says whether the chain
+ *  this renderer pushes is the problem: `all` is the page as shipped,
+ *  `inner` pushes only the innermost link, and `none` is the control that is
  *  known to paint. */
 async function diagClips(viewer, canvas) {
-    for (const mode of ["all", "bbox", "huge", "none"]) {
+    // First: the same three plain rectangles, drawn with 0, 1 and 3 clip
+    // layers. A blank here is a vello clip layer this device cannot paint,
+    // with no page content involved at all; rectangles here and blank there
+    // means the layers are fine and the clip chain is not.
+    const probes = async (label) => {
+        const p = device.probe();
+        if (!p) return console.log(`gpu cliptest ${label}: no page texture`);
+        try {
+            console.log(`gpu cliptest ${label}: ${await p}`);
+        } catch (e) {
+            console.log(`gpu cliptest ${label} probe failed: ${e && e.message ? e.message : e}`);
+        }
+    };
+    for (const v of [0, 1, 2, 3]) {
+        try {
+            viewer.rect_test_clip(0, canvas, canvas.width, canvas.height, v);
+            await probes(v);
+        } catch (e) {
+            console.log(`gpu cliptest ${v} failed: ${e && e.message ? e.message : e}`);
+        }
+    }
+    for (const mode of ["all", "inner", "none"]) {
         try {
             set_clips(mode);
             const size = viewer.draw(0, canvas, scale);
