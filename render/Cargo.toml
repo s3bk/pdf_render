@@ -134,8 +134,8 @@ peniko = "0.6"
 # Scene building only: vello's own `wgpu` feature pulls the whole GPU stack
 # (wgpu, naga, vello_shaders) into every build of this crate, and nothing here
 # rasterises. A caller that wants pixels enables `vello/wgpu` itself.
-vello = { version = "=0.11.0", optional = true, default-features = false }
-vello_encoding = "=0.11.0"
+vello = { version = "=0.12.0", optional = true, default-features = false }
+vello_encoding = "=0.12.0"
 vello_cpu = { version = "0.3", optional = true, default-features = false, features = ["std", "png", "u8_pipeline", "f32_pipeline"] }
 
 [dev-dependencies]
