@@ -548,6 +548,24 @@ const FONTS = new URLSearchParams(location.search).get('fonts') || await assetUr
 // does. Bump this when the module is replaced, and say `?gpu=<build>` in the
 // page's own query string to try another without republishing.
 const GPU_BUILD = new URLSearchParams(location.search).get('gpu') || '50';
+
+// ...and `?gpu=` only helps someone who knows the build. So `build.txt` is
+// asked for past the cache: when it names a build this page does not know, the
+// page reloads itself once under that name. Nothing else has to be republished
+// for a new module to reach a browser that already has the old page.
+if (!new URLSearchParams(location.search).has('gpu')) {
+    try {
+        const r = await fetch('./build.txt', { cache: 'no-store' });
+        const live = (await r.text()).trim();
+        if (r.ok && /^[0-9A-Za-z._-]+$/.test(live) && live !== GPU_BUILD) {
+            const q = new URLSearchParams(location.search);
+            q.set('gpu', live);
+            location.replace(`${location.pathname}?${q}`);
+        }
+    } catch (e) {
+        // No manifest: this page names its own build and keeps it.
+    }
+}
 const GPU_WASM = `${await assetUrl('pdf_gpu_bg.wasm')}?v=${GPU_BUILD}`;
 const GPU = { disabled: false, module: null };
 
