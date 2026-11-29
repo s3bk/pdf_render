@@ -568,7 +568,9 @@ function nameOf(url) {
 
 async function open(url, startAt = 1) {
     clearError();
-    if (state.doc) state.doc.free();
+    if (state.doc) {
+        try { state.doc.free(); } catch (e) { console.log(`free: ${e && e.message ? e.message : e}`); }
+    }
     state.doc = null;
     state.url = url;
     state.pages = 0;
@@ -599,6 +601,7 @@ async function open(url, startAt = 1) {
             });
             doc = candidate;
             document.body.dataset.renderer = "webgpu";
+            document.body.removeAttribute("data-gpu");
             console.log("renderer: webgpu");
         } catch (e) {
             const why = e && e.message ? String(e.message) : String(e);
@@ -834,12 +837,21 @@ async function renderPage(k, el, mine) {
         out = await doc.page(k, canvas, state.z);
     } catch (e) {
         // A GPU page that will not draw is the one failure worth retrying on
-        // the other renderer: the document is fine, the device is not.
+        // the other renderer: the document is fine, the device is not. The
+        // reopen is deferred, not nested: several pages fail at once, and
+        // `open()` inside an `open()` (or inside a render still holding the
+        // module) is how the module ends up asked to free a document it is
+        // still drawing.
         if (doc.ink) {
             GPU.disabled = true;
-            console.log(`renderer: svg (${e && e.message ? e.message : e})`);
+            const why = e && e.message ? String(e.message) : String(e);
+            console.log(`renderer: svg (${why})`);
             document.body.dataset.renderer = "svg";
-            await open(state.url, k + 1);
+            document.body.setAttribute("data-gpu", why);
+            if (!GPU.retrying) {
+                GPU.retrying = true;
+                setTimeout(() => { GPU.retrying = false; open(state.url, state.page + 1); }, 0);
+            }
             return;
         }
         fail(e); return;
@@ -987,10 +999,16 @@ function setZoom(z) {
     $("zoomin").disabled = state.z >= 5.99;
 }
 
-/** Draw every mounted page again, at the zoom now in force. */
+/** Draw every mounted page again, at the zoom now in force.
+ *
+ *  Through `renderTurn` like any other page: a redraw is a whole page's work,
+ *  and starting one on top of a page already in the module is what made the
+ *  module report a borrow it could not honour. */
 function redrawMounted() {
     for (const [k, el] of [...state.mounted]) {
-        if (state.mounted.get(k) === el) renderPage(k, el, gen);
+        if (state.mounted.get(k) !== el) continue;
+        const run = renderTurn.then(() => renderPage(k, el, gen));
+        renderTurn = run.catch(() => {});
     }
 }
 

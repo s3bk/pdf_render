@@ -83,26 +83,31 @@ struct Slot {
 }
 
 impl Gpu {
-    /// A device that can present to `canvas`, with that canvas as the surface
-    /// of `page`.
+    /// A device to draw pages on, made before there is a page to draw.
+    ///
+    /// Deliberately canvas-free: a surface belongs to the one canvas it was
+    /// made from, and the page hands that over only when it asks for a draw.
+    /// Making the device without asking it to present anywhere is also what
+    /// keeps this out of a `draw` — an `await` inside one would hold the
+    /// document borrowed, and a zoom landing in the middle of it would find
+    /// the module busy.
     ///
     /// Every step can fail for reasons the caller cannot fix — no adapter, no
-    /// device, a canvas already claimed — so each is reported as the string
-    /// the page shows before it falls back to SVG.
-    pub async fn new(page: u32, canvas: &HtmlCanvasElement) -> Result<Gpu, String> {
+    /// device — so each is reported as the string the page shows before it
+    /// falls back to SVG.
+    pub async fn new() -> Result<Gpu, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         // Only the browser's own WebGPU: this module exists to use it, and a
         // WebGL fallback would be a third renderer nobody asked for.
         desc.backends = wgpu::Backends::BROWSER_WEBGPU;
         let instance = wgpu::Instance::new(desc);
 
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
-            .map_err(|e| format!("no canvas to draw on: {e}"))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
+                // No surface to be compatible with yet: any adapter this page
+                // can reach can present to a canvas created later.
+                compatible_surface: None,
                 force_fallback_adapter: false,
                 // The adapter this page can actually reach, at the limits it
                 // reports: bucketing them would hide a device behind a lower
@@ -158,7 +163,7 @@ impl Gpu {
             immediate_size: 0,
         });
 
-        let mut gpu = Gpu {
+        Ok(Gpu {
             instance,
             adapter,
             device,
@@ -170,10 +175,7 @@ impl Gpu {
             bind_layout,
             target: None,
             slots: HashMap::new(),
-        };
-        let format = gpu.add_slot(page, canvas)?;
-        gpu.blit = Some((format, gpu.build_blit(format)));
-        Ok(gpu)
+        })
     }
 
     /// Rasterise `scene` at `w`×`h` device pixels and put it on `page`'s

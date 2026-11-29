@@ -13,8 +13,15 @@
 //! needs(page, scale)              ← pdf_page_needs  (scale: the GPU's own)
 //! num_pages / error / outline     ← pdf_num_pages, pdf_error, pdf_outline
 //! structure, held                 ← pdf_structure, pdf_held
-//! attach(canvas) / draw(page)     ← pdf_page_svg, but onto a canvas
+//! attach(device) / draw(page)     ← pdf_page_svg, but onto a canvas
 //! ```
+//!
+//! The device is `GpuDevice.new()` — an `async` on its own, before a document
+//! exists — and every method on `Viewer` is synchronous, so a redraw cannot
+//! find the document borrowed.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -45,12 +52,44 @@ pub fn mem_free(ptr: *mut u8, len: u32) {
     }
 }
 
-/// One document, the bytes of it that have arrived, and — once a canvas is
-/// attached — the GPU that draws it.
+/// One document, the bytes of it that have arrived, and — once the page has
+/// handed one over — the GPU that draws it.
+///
+/// The device is made before the document is (`GpuDevice.new()`, an `async`
+/// that no method here sits inside) and handed over by [`Viewer::attach`]. That
+/// asymmetry is the point: nothing on `Viewer` is `async`, so no call can leave
+/// the document borrowed across a promise, and a zoom that redraws while
+/// another page is being drawn is simply the next call.
 #[wasm_bindgen]
 pub struct Viewer {
     doc: Doc,
-    gpu: Option<Gpu>,
+    gpu: Option<Rc<RefCell<Option<Gpu>>>>,
+}
+
+/// The device pages are drawn on, shared by reference with every `Viewer` that
+/// attaches to it: one GPU context for the whole page, not one per document.
+#[wasm_bindgen]
+pub struct GpuDevice {
+    gpu: Rc<RefCell<Option<Gpu>>>,
+}
+
+#[wasm_bindgen]
+impl GpuDevice {
+    /// Ask the browser for a WebGPU device. Throws with the reason — no
+    /// adapter, no device, a driver vello cannot use — which is what the page
+    /// prints before it keeps the SVG renderer.
+    pub async fn new() -> Result<GpuDevice, JsError> {
+        let gpu = Gpu::new().await.map_err(|e| JsError::new(&e))?;
+        Ok(GpuDevice {
+            gpu: Rc::new(RefCell::new(Some(gpu))),
+        })
+    }
+
+    /// Whether the device is still there: `false` only after the module has
+    /// been told to let it go.
+    pub fn ok(&self) -> bool {
+        self.gpu.borrow().is_some()
+    }
 }
 
 #[wasm_bindgen]
@@ -61,6 +100,12 @@ impl Viewer {
             doc: Doc::new(file_len),
             gpu: None,
         }
+    }
+
+    /// Draw this document's pages on `device`, which the host keeps alive for
+    /// as long as it wants them drawn.
+    pub fn attach(&mut self, device: &GpuDevice) {
+        self.gpu = Some(device.gpu.clone());
     }
 
     /// The module's linear memory, for the range tables and the bytes that go
@@ -128,38 +173,58 @@ impl Viewer {
     }
 
     /// Draw the page `needs` just prepared onto `canvas`, at the size the pass
-    /// worked out. `[width, height]` in device pixels, or `null` if that page is
-    /// not ready (the host asked for the wrong one).
+    /// worked out. `[width, height]` in device pixels, or `null` if the page
+    /// could not be built (the host asked for the wrong one).
     ///
-    /// The first call creates the device; every page gets a surface of its
-    /// own on it, because the viewer keeps the pages either side mounted.
-    pub async fn draw(
+    /// Synchronous on purpose: the device already exists, and a draw holds
+    /// nothing across a promise. `scale` is only needed by the second pass — if
+    /// a pass for another page (the structure panel, the outline) ran between
+    /// the one that built this page and this call, the page is built again
+    /// here, where every byte is already held and the pass costs nothing but
+    /// the drawing.
+    pub fn draw(
         &mut self,
         page: u32,
         canvas: HtmlCanvasElement,
+        scale: f32,
     ) -> Result<Option<Vec<u32>>, JsError> {
-        let Some((scene, w, h)) = self.doc.take_scene(page) else {
+        let Some((scene, w, h)) = self.scene(page, scale) else {
             return Ok(None);
         };
-        if self.gpu.is_none() {
-            self.gpu = Some(Gpu::new(page, &canvas).await.map_err(|e| JsError::new(&e))?);
-        }
-        self.gpu
-            .as_mut()
-            .expect("just made")
-            .draw(page, &canvas, &scene, w, h)
+        let Some(device) = self.gpu.as_ref() else {
+            return Err(JsError::new("no GPU device: attach one before drawing"));
+        };
+        let mut device = device.borrow_mut();
+        let Some(gpu) = device.as_mut() else {
+            return Err(JsError::new("the GPU device was released"));
+        };
+        gpu.draw(page, &canvas, &scene, w, h)
             .map_err(|e| JsError::new(&e))?;
         Ok(Some(vec![w, h]))
     }
 
-    /// Forget the surface of `page`: its canvas has left the document.
-    pub fn release(&mut self, page: u32) {
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.release(page);
+    /// The scene and pixel size of `page`, from the pass the host settled, or
+    /// from one more pass when that one has been overtaken.
+    fn scene(&mut self, page: u32, scale: f32) -> Option<(vello::Scene, u32, u32)> {
+        if let Some(taken) = self.doc.take_scene(page) {
+            return Some(taken);
+        }
+        match self.doc.prepare_scene(page, scale) {
+            Ready::Page => self.doc.take_scene(page),
+            _ => None,
         }
     }
 
-    /// Whether a canvas has been drawn on yet, i.e. whether the GPU is up.
+    /// Forget the surface of `page`: its canvas has left the document.
+    pub fn release(&mut self, page: u32) {
+        if let Some(device) = self.gpu.as_ref() {
+            if let Some(gpu) = device.borrow_mut().as_mut() {
+                gpu.release(page);
+            }
+        }
+    }
+
+    /// Whether a device has been attached, i.e. whether a draw can land.
     pub fn has_gpu(&self) -> bool {
         self.gpu.is_some()
     }

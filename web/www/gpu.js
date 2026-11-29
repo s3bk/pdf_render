@@ -12,13 +12,15 @@
 // ABI's `pdf_*` functions over the module's memory) and nothing in `doc.js`
 // has to know which module it is talking to.
 
-import init, { Viewer, mem_alloc, mem_free } from './pdf_gpu.js';
+import init, { Viewer, GpuDevice, mem_alloc, mem_free } from './pdf_gpu.js';
 import { adopt, Doc, HttpSource, parseTable } from './doc.js';
 import { Sealed } from './seal.js';
 
 /** The module's linear memory; one per module instance, and it never moves —
  *  it only grows, so a view is made per use, never kept. */
 let memory = null;
+/** The one device every document of this page draws on. */
+let device = null;
 /** Device pixels per page unit for the pass in flight. */
 let scale = 1;
 /** Why the last pass failed, when the module threw instead of reporting. */
@@ -37,12 +39,16 @@ export async function usable() {
     }
 }
 
-/** Load the module and give `doc.js` its adapter. Throws when the module
- *  cannot be loaded — the caller then keeps the worker. */
+/** Load the module, get the device, and give `doc.js` its adapter. Throws when
+ *  either step fails — the caller then keeps the worker. */
 export async function start(wasmUrl) {
-    await init(wasmUrl);
-    // A throwaway document, just for its memory handle: every document of this
-    // module shares one linear memory.
+    await init({ module_or_path: wasmUrl });
+    // The device first, and on its own: making it is the only step that has to
+    // wait, and doing it here keeps every `Viewer` call synchronous, so a zoom
+    // redrawing a page can never find the document borrowed.
+    device = await GpuDevice.new();
+    // The module has one linear memory for every document; a throwaway Viewer
+    // is the cheapest way to the handle, and it has to exist after `init`.
     const probe = new Viewer(0);
     memory = probe.memory();
     probe.free();
@@ -77,7 +83,11 @@ function bridge() {
 
         pdf_buf_alloc: (len) => mem_alloc(len),
         pdf_buf_free: (ptr, len) => mem_free(ptr, len),
-        pdf_doc_new: (len) => new Viewer(len),
+        pdf_doc_new: (len) => {
+            const viewer = new Viewer(len);
+            viewer.attach(device);
+            return viewer;
+        },
         pdf_doc_free: (viewer) => viewer.free(),
         pdf_supply: (viewer, offset, ptr, len) => viewer.supply(offset, ptr, len),
         pdf_fonts: (viewer, ptr, len) => viewer.fonts(ptr, len),
@@ -114,8 +124,8 @@ function bridge() {
         },
 
         /** The page onto a canvas: `[width, height]` in device pixels, or null
-         *  when the pass that was asked for drew nothing. */
-        pdf_page_draw: (viewer, page, canvas) => viewer.draw(page, canvas),
+         *  when the page could not be built. Synchronous — see `start`. */
+        pdf_page_draw: (viewer, page, canvas) => viewer.draw(page, canvas, scale),
         pdf_page_release: (viewer, page) => viewer.release(page),
 
         pdf_num_pages: (viewer) => viewer.num_pages(),

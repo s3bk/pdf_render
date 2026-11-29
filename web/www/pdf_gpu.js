@@ -1,6 +1,55 @@
 /**
- * One document, the bytes of it that have arrived, and — once a canvas is
- * attached — the GPU that draws it.
+ * The device pages are drawn on, shared by reference with every `Viewer` that
+ * attaches to it: one GPU context for the whole page, not one per document.
+ */
+export class GpuDevice {
+    static __wrap(ptr) {
+        const obj = Object.create(GpuDevice.prototype);
+        obj.__wbg_ptr = ptr;
+        GpuDeviceFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GpuDeviceFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_gpudevice_free(ptr, 0);
+    }
+    /**
+     * Ask the browser for a WebGPU device. Throws with the reason — no
+     * adapter, no device, a driver vello cannot use — which is what the page
+     * prints before it keeps the SVG renderer.
+     * @returns {Promise<GpuDevice>}
+     */
+    static new() {
+        const ret = wasm.gpudevice_new();
+        return ret;
+    }
+    /**
+     * Whether the device is still there: `false` only after the module has
+     * been told to let it go.
+     * @returns {boolean}
+     */
+    ok() {
+        const ret = wasm.gpudevice_ok(this.__wbg_ptr);
+        return ret !== 0;
+    }
+}
+if (Symbol.dispose) GpuDevice.prototype[Symbol.dispose] = GpuDevice.prototype.free;
+
+/**
+ * One document, the bytes of it that have arrived, and — once the page has
+ * handed one over — the GPU that draws it.
+ *
+ * The device is made before the document is (`GpuDevice.new()`, an `async`
+ * that no method here sits inside) and handed over by [`Viewer::attach`]. That
+ * asymmetry is the point: nothing on `Viewer` is `async`, so no call can leave
+ * the document borrowed across a promise, and a zoom that redraws while
+ * another page is being drawn is simply the next call.
  */
 export class Viewer {
     __destroy_into_raw() {
@@ -14,19 +63,41 @@ export class Viewer {
         wasm.__wbg_viewer_free(ptr, 0);
     }
     /**
+     * Draw this document's pages on `device`, which the host keeps alive for
+     * as long as it wants them drawn.
+     * @param {GpuDevice} device
+     */
+    attach(device) {
+        _assertClass(device, GpuDevice);
+        wasm.viewer_attach(this.__wbg_ptr, device.__wbg_ptr);
+    }
+    /**
      * Draw the page `needs` just prepared onto `canvas`, at the size the pass
-     * worked out. `[width, height]` in device pixels, or `null` if that page is
-     * not ready (the host asked for the wrong one).
+     * worked out. `[width, height]` in device pixels, or `null` if the page
+     * could not be built (the host asked for the wrong one).
      *
-     * The first call creates the device; every page gets a surface of its
-     * own on it, because the viewer keeps the pages either side mounted.
+     * Synchronous on purpose: the device already exists, and a draw holds
+     * nothing across a promise. `scale` is only needed by the second pass — if
+     * a pass for another page (the structure panel, the outline) ran between
+     * the one that built this page and this call, the page is built again
+     * here, where every byte is already held and the pass costs nothing but
+     * the drawing.
      * @param {number} page
      * @param {HTMLCanvasElement} canvas
-     * @returns {Promise<Uint32Array | undefined>}
+     * @param {number} scale
+     * @returns {Uint32Array | undefined}
      */
-    draw(page, canvas) {
-        const ret = wasm.viewer_draw(this.__wbg_ptr, page, canvas);
-        return ret;
+    draw(page, canvas, scale) {
+        const ret = wasm.viewer_draw(this.__wbg_ptr, page, canvas, scale);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        }
+        return v1;
     }
     /**
      * The last error, or `null` if there was none since the last successful
@@ -54,7 +125,7 @@ export class Viewer {
         return ret;
     }
     /**
-     * Whether a canvas has been drawn on yet, i.e. whether the GPU is up.
+     * Whether a device has been attached, i.e. whether a draw can land.
      * @returns {boolean}
      */
     has_gpu() {
@@ -359,6 +430,10 @@ function __wbg_get_imports() {
         },
         __wbg_gpu_aa311a9494720027: function(arg0) {
             const ret = arg0.gpu;
+            return ret;
+        },
+        __wbg_gpudevice_new: function(arg0) {
+            const ret = GpuDevice.__wrap(arg0);
             return ret;
         },
         __wbg_height_ac6f1c3f49c13fe2: function(arg0) {
@@ -1156,23 +1231,23 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, getArrayU8FromWasm0(arg2, arg3), arg4, arg5);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 648, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 647, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___JsValue__core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 598, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 597, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 598, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__18);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 597, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__21);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 598, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__19);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 597, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__22);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0) {
@@ -1183,13 +1258,6 @@ function __wbg_get_imports() {
         __wbindgen_generic_0000000000000006: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
-            return ret;
-        },
-        __wbindgen_generic_0000000000000007: function(arg0, arg1) {
-            var v0 = getArrayU32FromWasm0(arg0, arg1).slice();
-            wasm.__wbindgen_free(arg0, arg1 * 4, 4);
-            // Cast intrinsic for `Vector(U32) -> Externref`.
-            const ret = v0;
             return ret;
         },
         __wbindgen_init_externref_table: function() {
@@ -1221,15 +1289,15 @@ function wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bin
     }
 }
 
-function wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__18(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__18(arg0, arg1, arg2);
+function wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__21(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__21(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__19(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__19(arg0, arg1, arg2);
+function wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__22(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_89d419a6d3eaafd8___convert__closures_____invoke___wasm_bindgen_89d419a6d3eaafd8___sys__JsNullable_wgpu_59b7c18c3bdce7b2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_89d419a6d3eaafd8___JsError___true__22(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
@@ -1310,6 +1378,9 @@ const __wbindgen_enum_GpuVertexFormat = ["uint8", "uint8x2", "uint8x4", "sint8",
 
 
 const __wbindgen_enum_GpuVertexStepMode = ["vertex", "instance"];
+const GpuDeviceFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_gpudevice_free(ptr, 1));
 const ViewerFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_viewer_free(ptr, 1));
@@ -1318,6 +1389,12 @@ function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 
 const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
