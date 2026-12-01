@@ -24,7 +24,7 @@ if (imports.length !== 0) {
 }
 const m = instance.exports;
 const abi = m.pdf_abi();
-if (abi !== 1) throw new Error(`module ABI ${abi}, viewer wants 1`);
+if (abi !== 2) throw new Error(`module ABI ${abi}, viewer wants 2`);
 
 const u32 = (ptr) => new Uint32Array(m.memory.buffer, ptr, 1);
 const outCount = m.pdf_buf_alloc(4);
