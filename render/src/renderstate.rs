@@ -466,10 +466,6 @@ impl<'a, R: Resolve, B: Backend> RenderState<'a, R, B> {
                 let mode = self.blend_mode_fill();
                 match *xobject {
                     XObject::Image(ref im) => {
-                        eprintln!(
-                            "IMAGE DO: obj={:?} {}x{} mask={} filters={:?}",
-                            xobject_ref, im.width, im.height, im.image_mask, im.inner.info.filters
-                        );
                         if im.image_mask {
                             // A stencil paints in the current fill colour: the
                             // fill is not a colour the image carries, it is
@@ -920,19 +916,11 @@ impl<'a, R: Resolve, B: Backend> RenderState<'a, R, B> {
                 sample(x1, y1)?,
                 sample(x0, y1)?,
             ];
-            let mut corners = corners;
-            let mut worst = 0.0f32;
-            for i in 0..4 {
-                for j in i + 1..4 {
-                    worst = worst.max(channel_spread(corners[i], corners[j]));
-                }
-            }
             split_quads(
                 &mut sample,
                 &m,
                 [rx0, rx1, ry0, ry1],
-                &mut corners,
-                worst,
+                &corners,
                 0,
                 &mut budget,
                 &page,
@@ -1369,17 +1357,24 @@ fn channel_spread(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
 ///
 /// `r` is the quad in shading space and `c` its four corners' colours, in the
 /// order lower-left, lower-right, upper-right, upper-left. A quad is painted
-/// when the colour across it is flat enough that one average does for all four
-/// corners; otherwise it is cut in four and each quarter asked the same. The
-/// subdivision is in shading space, where the domain is a rectangle and the
-/// clip is exact, and only the size floor and the paint are in device space.
+/// when the colour across it is flat enough that one average does for all of
+/// it; otherwise it is cut in the directions that are not flat yet and each
+/// piece asked the same. The subdivision is in shading space, where the domain
+/// is a rectangle and the clip is exact, and only the size floor and the paint
+/// are in device space.
+///
+/// The centre is sampled too, and the cut is per direction, because the
+/// corners alone do not say what a quad holds: a band that runs from paper to
+/// sky and back to paper has four paper corners and a sky middle, and a quad
+/// that is flat in `x` and not in `y` — a vertical ramp, the commonest
+/// function-based shading there is — would otherwise be cut in `x` as well,
+/// every level, for no visible gain.
 #[allow(clippy::too_many_arguments)]
 fn split_quads(
     sample: &mut dyn FnMut(f32, f32) -> Result<(f32, f32, f32)>,
     m: &Transform2F,
     r: [f32; 4],
     c: &[(f32, f32, f32); 4],
-    worst: f32,
     depth: u32,
     budget: &mut usize,
     page: &RectF,
@@ -1401,52 +1396,98 @@ fn split_quads(
     // an upper bound, which is what a floor wants.
     let side_x = len(dev[0], dev[1]).max(len(dev[3], dev[2]));
     let side_y = len(dev[0], dev[3]).max(len(dev[1], dev[2]));
-    if worst <= FUNCTION_SPREAD
-        || side_x * side_y < FUNCTION_MIN_AREA_PX
-        || depth >= FUNCTION_DEPTH
-        || *budget == 0
+
+    let (xm, ym) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+    let mid = sample(xm, ym)?;
+    // How far the colour runs along each direction, and how far the middle is
+    // from what the corners promise: a bilinear patch that agrees with its
+    // four corners everywhere in between has no variation left to lose.
+    let along_x = channel_spread(c[0], c[1]).max(channel_spread(c[3], c[2]));
+    let along_y = channel_spread(c[0], c[3]).max(channel_spread(c[1], c[2]));
+    let bilinear = [
+        (c[0].0 + c[1].0 + c[2].0 + c[3].0) * 0.25,
+        (c[0].1 + c[1].1 + c[2].1 + c[3].1) * 0.25,
+        (c[0].2 + c[1].2 + c[2].2 + c[3].2) * 0.25,
+    ];
+    let inside = channel_spread(mid, (bilinear[0], bilinear[1], bilinear[2]));
+
+    let flat = along_x <= FUNCTION_SPREAD && along_y <= FUNCTION_SPREAD
+        && inside <= FUNCTION_SPREAD;
+    if flat || side_x * side_y < FUNCTION_MIN_AREA_PX || depth >= FUNCTION_DEPTH || *budget == 0
     {
         // Off the page, nothing is asked: a shading's matrix can put its
         // domain anywhere, and a quad outside the paper is paint nobody sees.
-        let visible = page.width() <= 0.0
-            || page.height() <= 0.0
-            || dev.iter().any(|p| {
-                p.x() >= page.origin().x()
-                    && p.x() <= page.origin().x() + page.width()
-                    && p.y() >= page.origin().y()
-                    && p.y() <= page.origin().y() + page.height()
-            });
+        // The quad is a rectangle in device space (a parallelogram at worst),
+        // so its bounding box is what has to reach the page — a ground drawn
+        // corner to corner over the paper has every corner off it.
+        let visible = if page.width() <= 0.0 || page.height() <= 0.0 {
+            true
+        } else {
+            let (mut min_x, mut max_x) = (dev[0].x(), dev[0].x());
+            let (mut min_y, mut max_y) = (dev[0].y(), dev[0].y());
+            for p in dev {
+                min_x = min_x.min(p.x());
+                max_x = max_x.max(p.x());
+                min_y = min_y.min(p.y());
+                max_y = max_y.max(p.y());
+            }
+            max_x >= page.origin().x()
+                && min_x <= page.origin().x() + page.width()
+                && max_y >= page.origin().y()
+                && min_y <= page.origin().y() + page.height()
+        };
         if visible {
-            let colour = [
-                (c[0].0 + c[1].0 + c[2].0 + c[3].0) * 0.25,
-                (c[0].1 + c[1].1 + c[2].1 + c[3].1) * 0.25,
-                (c[0].2 + c[1].2 + c[2].2 + c[3].2) * 0.25,
-            ];
-            out.push((dev, colour));
+            // A flat quad's centre says what it is better than the average of
+            // four corners it does not vary between; a quad cut short by the
+            // depth or the budget is painted with the colour it was asked
+            // about last, which is its middle.
+            out.push((dev, if flat { [mid.0, mid.1, mid.2] } else { bilinear }));
         }
         return Ok(());
     }
     *budget -= 1;
-    let (xm, ym) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
-    let b = sample(xm, y0)?;
-    let r_ = sample(x1, ym)?;
-    let t = sample(xm, y1)?;
-    let l = sample(x0, ym)?;
-    let mid = sample(xm, ym)?;
-    let quarters: [([f32; 4], [(f32, f32, f32); 4]); 4] = [
-        ([x0, xm, y0, ym], [c[0], b, mid, l]),
-        ([xm, x1, y0, ym], [b, c[1], r_, mid]),
-        ([xm, x1, ym, y1], [mid, r_, c[2], t]),
-        ([x0, xm, ym, y1], [l, mid, t, c[3]]),
-    ];
-    for (qr, qc) in quarters {
-        let mut child = 0.0f32;
-        for i in 0..4 {
-            for j in i + 1..4 {
-                child = child.max(channel_spread(qc[i], qc[j]));
+    // Cut where the colour still moves. When only the middle disagrees, both
+    // directions are cut: the variation is inside, not along an edge.
+    let cut_x = along_x > FUNCTION_SPREAD || along_y <= FUNCTION_SPREAD;
+    let cut_y = along_y > FUNCTION_SPREAD || along_x <= FUNCTION_SPREAD;
+    let b = if cut_x { Some(sample(xm, y0)?) } else { None };
+    let t = if cut_x { Some(sample(xm, y1)?) } else { None };
+    let r_ = if cut_y { Some(sample(x1, ym)?) } else { None };
+    let l = if cut_y { Some(sample(x0, ym)?) } else { None };
+    match (cut_x, cut_y) {
+        (true, true) => {
+            let (b, t, r_, l) = (b.unwrap(), t.unwrap(), r_.unwrap(), l.unwrap());
+            let quarters: [([f32; 4], [(f32, f32, f32); 4]); 4] = [
+                ([x0, xm, y0, ym], [c[0], b, mid, l]),
+                ([xm, x1, y0, ym], [b, c[1], r_, mid]),
+                ([xm, x1, ym, y1], [mid, r_, c[2], t]),
+                ([x0, xm, ym, y1], [l, mid, t, c[3]]),
+            ];
+            for (qr, qc) in quarters {
+                split_quads(sample, m, qr, &qc, depth + 1, budget, page, out)?;
             }
         }
-        split_quads(sample, m, qr, &qc, child, depth + 1, budget, page, out)?;
+        (true, false) => {
+            let (b, t) = (b.unwrap(), t.unwrap());
+            let halves: [([f32; 4], [(f32, f32, f32); 4]); 2] = [
+                ([x0, xm, y0, y1], [c[0], b, t, c[3]]),
+                ([xm, x1, y0, y1], [b, c[1], c[2], t]),
+            ];
+            for (qr, qc) in halves {
+                split_quads(sample, m, qr, &qc, depth + 1, budget, page, out)?;
+            }
+        }
+        (false, true) => {
+            let (r_, l) = (r_.unwrap(), l.unwrap());
+            let halves: [([f32; 4], [(f32, f32, f32); 4]); 2] = [
+                ([x0, x1, y0, ym], [c[0], c[1], r_, l]),
+                ([x0, x1, ym, y1], [l, r_, c[2], c[3]]),
+            ];
+            for (qr, qc) in halves {
+                split_quads(sample, m, qr, &qc, depth + 1, budget, page, out)?;
+            }
+        }
+        (false, false) => out.push((dev, if flat { [mid.0, mid.1, mid.2] } else { bilinear })),
     }
     Ok(())
 }
@@ -1964,7 +2005,6 @@ mod tests {
             &m,
             [0.0, 100.0, 0.0, 100.0],
             &c,
-            1.0,
             0,
             &mut budget,
             &page,
