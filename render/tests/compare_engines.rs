@@ -323,8 +323,7 @@ fn write_report(
 }
 
 /// The concrete document type produced by `FileOptions::cached()`.
-type CachedPdf =
-    pdf::file::File<Vec<u8>, pdf::file::ObjectCache, pdf::file::StreamCache, pdf::file::NoLog>;
+type CachedPdf = pdf::file::CachedFile<pdf::backend::Data>;
 
 /// Render one page with this crate's CPU backend.
 fn render_ours(file: &CachedPdf, page_index: u32, dpi: f32) -> Result<RgbaImage, String> {
