@@ -2199,6 +2199,9 @@ $("structswap").onclick = () => {
 };
 applyStructSide(false);
 
+document.body.dataset.structure = "pending";
+document.body.dataset.structureWaits = "0";
+
 function structNote(text) {
     const div = document.createElement("div");
     div.className = "toc-note";
@@ -2217,6 +2220,11 @@ function structureReset() {
     structSel = null;
     structRes = null;
     structList.textContent = "";
+    const body = document.body;
+    body.dataset.structure = "pending";
+    delete body.dataset.structureBuild;
+    body.dataset.structureWaits = "0";
+    statsTell();
     const sel = $("structsel");
     if (sel) sel.hidden = true;
     if (structOpen) scheduleStructure();
@@ -2277,8 +2285,15 @@ async function ensureStructure() {
     if (!doc) { if (!structList.childElementCount) structNote("no document"); return; }
     if (structJson || structReading) return;
     structReading = true;
-    structList.textContent = "";
-    structNote("reading the structure …");
+    // A listing that is already on screen stays, with a line above it saying
+    // what is happening: asking for another page's branch (a row in the list,
+    // a selection) used to blank the pane and fill it in again, which looked
+    // like the slow part even when the walk was quick. `drawStructure` clears
+    // it when the new one starts.
+    const old = structList.querySelector(".st-object");
+    if (!old) structList.textContent = "";
+    const note = structNote("reading the structure …");
+    if (old) old.before(note);
     const mine = gen;
     const want = structWant;
     const wid = workBegin("structure: reading the graph");
@@ -2286,8 +2301,9 @@ async function ensureStructure() {
     try {
         // Let this frame's paint and any waiting input happen first: on the
         // renderer that draws on this thread, the structure pass is a
-        // synchronous walk of the whole file, and it starts here.
-        await new Promise((r) => setTimeout(r, 0));
+        // synchronous walk of the whole file, and it starts here. Not a timer,
+        // though: in a frame that is not being painted that is a whole second.
+        await nextTask();
         if (mine !== gen || state.doc !== doc) return;
         let json = null;
         const t0 = performance.now();
@@ -2297,6 +2313,9 @@ async function ensureStructure() {
         // graph is read when the reader is quiet again — not now, not never.
         if (json && json.deferred) {
             again = true;
+            const b = document.body;
+            b.dataset.structureWaits = String((+b.dataset.structureWaits || 0) + 1);
+            statsTell();
             if (mine === gen && state.doc === doc) structNote("reading the structure … (the page comes first)");
             return;
         }
@@ -2311,6 +2330,7 @@ async function ensureStructure() {
             `${Math.round(performance.now() - t0)} ms, ${json ? json.objects.length : 0} object(s)` +
             `${json && json.capped ? ", capped" : ""}` +
             `${json && json.log ? ` — ${json.log}` : ""}`;
+        statsTell();
         if (mine !== gen || state.doc !== doc) return;
         if (!json) { structList.textContent = ""; structNote("the structure could not be read."); return; }
         structJson = json;
@@ -2452,9 +2472,33 @@ function objectBlock(node, title) {
 const STRUCT_SLICE = 8;            // ms of building before yielding
 let structDraw = 0;                // which build is current
 
+/** Let the browser have the thread back, without a timer.
+ *
+ *  The slices below used to wait on `setTimeout(0)`, and a timer is clamped to
+ *  a whole second in a frame that is not being painted — a PDF card further
+ *  down a chat, a panel behind another. At one slice a second, four thousand
+ *  blocks take a minute to appear and the chip never finishes counting: that is
+ *  the "slow at reading the structure" a fetched file still had. A message on a
+ *  channel is a task and not a timer, so it is not clamped, and it is still one
+ *  turn of the loop, so a paint or a click in between is served. */
+let taskChannel = null;
+const taskWaiters = [];
+function nextTask() {
+    if (!taskChannel) {
+        taskChannel = new MessageChannel();
+        taskChannel.port1.onmessage = () => {
+            const r = taskWaiters.shift();
+            if (r) r();
+        };
+        taskChannel.port1.start();
+    }
+    return new Promise((r) => { taskWaiters.push(r); taskChannel.port2.postMessage(0); });
+}
+
 async function drawStructure(wid = 0, mine = gen) {
     const json = structJson;
     const me = ++structDraw;
+    const t0 = performance.now();
     structList.textContent = "";
     structRows = new Map();
     if (!json) return;
@@ -2471,7 +2515,10 @@ async function drawStructure(wid = 0, mine = gen) {
         structList.appendChild(frag);
         frag = document.createDocumentFragment();
         workSay(wid, `structure: ${done} of ${total} objects`);
-        await new Promise((r) => setTimeout(r, 0));
+        // Nothing behind a hidden page can be painted, so there is nothing to
+        // hand the thread back for: the listing is finished in one go rather
+        // than one slice per clamped second.
+        if (document.visibilityState !== "hidden") await nextTask();
         return me === structDraw && mine === gen;
     };
 
@@ -2541,6 +2588,39 @@ async function drawStructure(wid = 0, mine = gen) {
 
     filterStructure();
     if (structSel) selectObject(structSel, structOp);
+    // Two numbers a reader can report back: how long the walk took, and how
+    // long the listing took to be built and shown.
+    document.body.dataset.structureBuild =
+        `${Math.round(performance.now() - t0)} ms, ${json.objects.length} block(s)`;
+    statsTell();
+}
+
+/** The numbers, from wherever you are standing. */
+function pdfStats(read = true) {
+    const b = document.body;
+    if (read && state.doc && !structJson && !structReading) {
+        ensureStructure().catch((e) => console.log(`structure: ${e && e.message ? e.message : e}`));
+    }
+    let entries = 0;
+    if (structJson) for (const o of structJson.objects) entries += o.entries ? o.entries.length : 0;
+    return {
+        open: structOpen,
+        reading: structReading,
+        page: state.page + 1,
+        pages: state.pages,
+        structure: b.dataset.structure || null,
+        build: b.dataset.structureBuild || null,
+        waits: +b.dataset.structureWaits || 0,
+        objects: structJson ? structJson.objects.length : 0,
+        entries,
+    };
+}
+window.pdfStats = pdfStats;
+
+/** Hand those numbers to the page the frame is in, when the numbers change. */
+function statsTell() {
+    if (window.parent === window) return;
+    try { window.parent.postMessage({ type: "tulip-pdf-stats", version: 1, stats: pdfStats(false) }, location.origin); } catch {}
 }
 
 /** Keep only the objects whose text mentions the query, and the entries that
@@ -3247,6 +3327,22 @@ media.addEventListener("change", () => { if (theme === "auto") applyTheme(); });
 applyTheme();
 
 // --- start ---------------------------------------------------------------
+
+// --- notes on the page ---------------------------------------------------
+//
+// `annotate.js` keeps the boxes and what was written about them, and hands
+// them to the page around this one (Tulip, when a PDF sits in a conversation)
+// or to the clipboard when there is none. It is given what only the viewer
+// knows: where the pages are, the dock, the readout, and the document's name.
+const notes = annotations({
+    pages,
+    dock: $("dock"),
+    say,
+    name: () => $("title").textContent,
+    url: () => (state.localFile ? "" : state.url),
+    pageCount: () => state.pages,
+    goTo: (page) => show(page - 1),
+});
 
 const params = new URLSearchParams(location.search);
 const pdf = params.get("pdf");

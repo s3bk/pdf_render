@@ -27,6 +27,10 @@ const WHOLE_FILE_MAX = 96 << 20;
  *  coming can be served between two of them instead of after all of them. */
 const WHOLE_CHUNK = 2 << 20;
 
+/** How many of those pieces are asked for in one go: one round trip each, so
+ *  four of them go out together and arrive together. */
+const WHOLE_BATCH = 4;
+
 /** What `structure()` answers when a render was asked for while it was
  *  fetching: not the graph, and not a failure — the pane asks again when the
  *  reader is quiet. A plain object, because it crosses `postMessage`. */
@@ -396,12 +400,25 @@ export class Doc {
         // served between two of them.
         const size = this.#source.length;
         if (size > 0 && size <= WHOLE_FILE_MAX) {
-            for (let start = 0; start < size; start += WHOLE_CHUNK) {
-                if (this.#renders !== seen) return DEFERRED;
-                const len = Math.min(WHOLE_CHUNK, size - start);
-                const missing = this.#missing([[start, len]]);
+            // A batch of pieces per call, not one: the requests of a batch go
+            // out in parallel, so a 25 MB file costs four round trips instead
+            // of thirteen — and a render still gets in between batches, which
+            // is all the one-at-a-time rule was ever for.
+            let batch = [];
+            const take = async () => {
+                if (!batch.length) return true;
+                if (this.#renders !== seen) return false;
+                const missing = this.#missing(batch);
+                batch = [];
                 if (missing.length) await this.#fetch(missing);
+                return true;
+            };
+            for (let start = 0; start < size; start += WHOLE_CHUNK) {
+                batch.push([start, Math.min(WHOLE_CHUNK, size - start)]);
+                if (batch.length < WHOLE_BATCH) continue;
+                if (!await take()) return DEFERRED;
             }
+            if (!await take()) return DEFERRED;
         }
         // An ABI 1 module does not know focused passes: asking it for one would
         // be asking it for page four billion. It gets the whole document, which
