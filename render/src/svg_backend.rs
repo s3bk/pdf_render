@@ -644,6 +644,37 @@ impl<'a> SvgBackend<'a> {
             }
         }
     }
+    /// The layer half of `draw_image` and `draw_stencil`: name the sample as
+    /// the source, then put one image layer above the vectors drawn so far.
+    fn push_image(&mut self, rgba: Arc<&'static [u8]>, width: u32, height: u32, xobject_ref: Ref<XObject>, transform: Transform2F, clip: Option<usize>) {
+        let clip = self.clip_path_data(clip);
+        self.refresh_src_attr();
+        // The ink is the image object, not the stream that ran the `Do` that
+        // placed it: name the image as the source, keep the `Do`'s index as
+        // the op, and say who ran it.
+        let placed_by = self.src;
+        let op = self.op;
+        self.src = Some(xobject_ref.get_inner());
+        self.op = op;
+        self.refresh_src_attr();
+        let mut source = self.src_attr.clone();
+        if let Some(r) = placed_by {
+            let _ = write!(source, " data-by=\"{}.{}\"", r.id, r.gen);
+        }
+        self.src = placed_by;
+        self.op = op;
+        // The image is opaque to the layer stack: close the vectors below it,
+        // put the image on top, let later vectors open a new layer above.
+        self.flush();
+        self.layers.push(Layer::Image(ImageLayer {
+            rgba,
+            width,
+            height,
+            matrix: image_matrix(transform),
+            clip,
+            source,
+        }));
+    }
 }
 
 impl<'a> crate::Backend for SvgBackend<'a> {
@@ -685,33 +716,41 @@ impl<'a> crate::Backend for SvgBackend<'a> {
             }
             return;
         };
-        let clip = self.clip_path_data(clip);
-        self.refresh_src_attr();
-        // The ink is the image object, not the stream that ran the `Do` that
-        // placed it: name the image as the source, keep the `Do`'s index as
-        // the op, and say who ran it.
-        let placed_by = self.src;
-        let op = self.op;
-        self.src = Some(xobject_ref.get_inner());
-        self.op = op;
-        self.refresh_src_attr();
-        let mut source = self.src_attr.clone();
-        if let Some(r) = placed_by {
-            let _ = write!(source, " data-by=\"{}.{}\"", r.id, r.gen);
-        }
-        self.src = placed_by;
-        self.op = op;
-        // The image is opaque to the layer stack: close the vectors below it,
-        // put the image on top, let later vectors open a new layer above.
-        self.flush();
-        self.layers.push(Layer::Image(ImageLayer {
-            rgba,
-            width,
-            height,
-            matrix: image_matrix(transform),
-            clip,
-            source,
-        }));
+        self.push_image(rgba, width, height, xobject_ref, transform, clip);
+    }
+
+    /// A stencil (`/ImageMask`) paints the *fill colour* through its samples:
+    /// the samples are not a picture and have no ink of their own. The default
+    /// trait method draws it as an image, and the image loader paints a stencil
+    /// black (`image::load_image` has no fill to ask), so a document that
+    /// photographs with fifteen stencil plates in fifteen inks — facet1-cover
+    /// does — came out as fifteen black rectangles: one flat blob where the
+    /// picture should be. Ask the stencil cache for the pixels in the ink the
+    /// graphics state names, the way the two raster backends do.
+    fn draw_stencil(
+        &mut self,
+        xobject_ref: Ref<XObject>,
+        im: &ImageXObject,
+        resources: &Resources,
+        transform: Transform2F,
+        mode: BlendMode,
+        fill: &FillMode,
+        clip: Option<usize>,
+        resolve: &impl Resolve,
+    ) {
+        let ink = match crate::image::stencil_ink(fill) {
+            Some(ink) => ink,
+            // A pattern or shading fill: no single colour to paint a mask in.
+            None => return self.draw_image(xobject_ref, im, resources, transform, mode, clip, resolve),
+        };
+        let image = self.cache.get_stencil(xobject_ref, im, resolve, ink);
+        let Some((rgba, width, height)) = image.rgba_data() else {
+            if let Err(ref e) = *image.0 {
+                self.image_failures.push(e.to_string());
+            }
+            return;
+        };
+        self.push_image(rgba, width, height, xobject_ref, transform, clip);
     }
 
     fn draw_inline_image(&mut self, _im: &Arc<ImageXObject>, _resources: &Resources, _transform: Transform2F, _mode: BlendMode, _clip: Option<usize>, _resolve: &impl Resolve) {
